@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/refit-core",
+    "crates/refit-daemon",
+    "crates/refit-helper",
+    "crates/refit-gui",
+    "crates/refit-tui",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/mo4tal/refit"
+readme = "README.md"
+description = "Universal Linux Update, Hardware Telemetry, Theme/Xcursor & System Harmony Observatory (GNOME Shell 46-51 + GTK4/Libadwaita + Ratatui)"
+keywords = ["linux", "gnome", "package-manager", "gtk4", "ratatui"]
+categories = ["command-line-utilities", "gui", "os::linux-apis"]
+
+[workspace.dependencies]
+libc = "0.2"
+rusqlite = "0.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }

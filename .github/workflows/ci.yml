@@ -1,0 +1,41 @@
+name: CI & EGO Compliance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, Unit Tests & GNOME EGO Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK4, Libadwaita, GJS & Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-4-dev libadwaita-1-dev libsqlite3-dev \
+            gjs gir1.2-gtk-4.0 gir1.2-adw-1 gettext libglib2.0-bin zip zstd
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compile Schemas, Locales & Run 44 GJS Core Tests + EGO Lint
+        run: make all pack-ego
+
+      - name: Run Rust Workspace Unit & Integration Tests
+        run: cargo test --workspace --locked
+
+      - name: Build Optimized Release Binaries & Smoke Tests
+        run: |
+          cargo build --release --workspace --locked
+          ./target/release/refit-helper --self-test
+          ./target/release/refit-tui --smoke-test
+          NO_COLOR=1 ./target/release/refit-tui --smoke-test

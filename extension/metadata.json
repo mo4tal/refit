@@ -1,0 +1,20 @@
+{
+  "uuid": "refit@mo4tal.dev",
+  "name": "Refit — Universal Update Indicator",
+  "description": "Minimalist, high-performance, zero-noise update notifier and manager for all Linux distributions (OS repos, Flatpak, Snap, fwupd firmware, developer tools, and optional native companion).",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "version": 1,
+  "settings-schema": "org.gnome.shell.extensions.refit",
+  "gettext-domain": "refit",
+  "session-modes": [
+    "user"
+  ],
+  "url": "https://github.com/mo4tal/refit"
+}

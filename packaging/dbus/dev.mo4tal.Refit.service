@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=dev.mo4tal.Refit
+Exec=/usr/local/bin/refitd

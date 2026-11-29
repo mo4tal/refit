@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Refit</vendor>
+  <vendor_url>https://github.com/mo4tal/refit</vendor_url>
+
+  <action id="dev.mo4tal.Refit.serve">
+    <description>Run Refit system update broker</description>
+    <description xml:lang="tr">Refit sistem güncelleme yardımcısını çalıştır</description>
+    <message>Authentication is required to apply system updates</message>
+    <message xml:lang="tr">Sistem güncellemelerini uygulamak için kimlik doğrulaması gerekiyor</message>
+    <icon_name>software-update-available-symbolic</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/refit-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--serve</annotate>
+  </action>
+</policyconfig>

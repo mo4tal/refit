@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="refit">
+  <schema id="org.gnome.shell.extensions.refit" path="/org/gnome/shell/extensions/refit/">
+
+    <!-- Notification & Threshold Policy -->
+    <key name="min-notification-threshold" type="i">
+      <default>5</default>
+      <range min="1" max="100"/>
+      <summary>Minimum update count for notifications</summary>
+      <description>Do not send standard update notifications when fewer than this many updates are pending.</description>
+    </key>
+
+    <key name="always-notify-hardware" type="b">
+      <default>true</default>
+      <summary>Always notify for hardware, firmware, and kernel updates</summary>
+      <description>Bypass the minimum threshold whenever fwupd firmware, kernel, or critical hardware driver updates are available.</description>
+    </key>
+
+    <key name="always-notify-security" type="b">
+      <default>true</default>
+      <summary>Always notify for high-severity security advisories</summary>
+      <description>Bypass the minimum threshold when security advisories are detected.</description>
+    </key>
+
+    <key name="notification-urgency" type="s">
+      <choices>
+        <choice value="low"/>
+        <choice value="normal"/>
+        <choice value="high"/>
+      </choices>
+      <default>'normal'</default>
+      <summary>Notification urgency level</summary>
+    </key>
+
+    <!-- Smart Boot Gate & Performance -->
+    <key name="boot-delay-seconds" type="i">
+      <default>90</default>
+      <range min="5" max="600"/>
+      <summary>Initial check delay after login (seconds)</summary>
+      <description>Minimum wait time after session start before checking updates.</description>
+    </key>
+
+    <key name="load-threshold-percent" type="i">
+      <default>65</default>
+      <range min="20" max="100"/>
+      <summary>Maximum CPU load percentage before deferring background checks</summary>
+    </key>
+
+    <key name="max-concurrent-checks" type="i">
+      <default>2</default>
+      <range min="1" max="4"/>
+      <summary>Maximum concurrent package manager checks</summary>
+    </key>
+
+    <key name="check-interval-minutes" type="i">
+      <default>360</default>
+      <range min="0" max="10080"/>
+      <summary>Periodic re-check interval in minutes (0 = boot check only)</summary>
+      <description>Set to 0 to only check once after boot when the system is idle.</description>
+    </key>
+
+    <key name="skip-on-metered" type="b">
+      <default>true</default>
+      <summary>Skip automatic checks on metered connections</summary>
+    </key>
+
+    <key name="skip-on-power-saver" type="b">
+      <default>true</default>
+      <summary>Skip automatic checks on Power Saver or low battery</summary>
+    </key>
+
+    <key name="skip-on-fullscreen" type="b">
+      <default>true</default>
+      <summary>Defer checks and notifications while a fullscreen app is focused</summary>
+    </key>
+
+    <!-- Appearance & GNOME Minimalism -->
+    <key name="indicator-placement" type="s">
+      <choices>
+        <choice value="panel"/>
+        <choice value="quick-settings"/>
+      </choices>
+      <default>'panel'</default>
+      <summary>Where to display the Refit indicator</summary>
+    </key>
+
+    <key name="panel-position" type="s">
+      <choices>
+        <choice value="right"/>
+        <choice value="center"/>
+        <choice value="left"/>
+      </choices>
+      <default>'right'</default>
+      <summary>Top bar box alignment when placed in the panel</summary>
+    </key>
+
+    <key name="hide-when-up-to-date" type="b">
+      <default>true</default>
+      <summary>Hide indicator when no updates meet the visibility criteria</summary>
+    </key>
+
+    <key name="show-count-badge" type="b">
+      <default>true</default>
+      <summary>Show compact update count next to the indicator icon</summary>
+    </key>
+
+    <key name="show-critical-dot" type="b">
+      <default>true</default>
+      <summary>Show amber indicator dot for hardware, firmware, or kernel updates</summary>
+    </key>
+
+    <key name="popover-max-items" type="i">
+      <default>24</default>
+      <range min="6" max="60"/>
+      <summary>Maximum package rows shown inside the popover list</summary>
+    </key>
+
+    <key name="show-filter-pills" type="b">
+      <default>true</default>
+      <summary>Show interactive category filter pills inside the popover</summary>
+    </key>
+
+    <key name="show-next-check-time" type="b">
+      <default>true</default>
+      <summary>Show next scheduled check time in the popover footer</summary>
+    </key>
+
+    <!-- Providers -->
+    <key name="enable-os-packages" type="b">
+      <default>true</default>
+      <summary>Check operating system package updates</summary>
+    </key>
+
+    <key name="enable-aur" type="b">
+      <default>true</default>
+      <summary>Check AUR updates when an AUR helper is installed</summary>
+    </key>
+
+    <key name="enable-firmware" type="b">
+      <default>true</default>
+      <summary>Check hardware firmware updates via fwupd</summary>
+    </key>
+
+    <key name="enable-flatpak" type="b">
+      <default>true</default>
+      <summary>Check Flatpak system and user updates</summary>
+    </key>
+
+    <key name="enable-snap" type="b">
+      <default>true</default>
+      <summary>Check Snap updates via snapd</summary>
+    </key>
+
+    <key name="enable-dev-tools" type="b">
+      <default>true</default>
+      <summary>Check installed developer toolchains (Node/Bun, Python, Rust, Brew, Mise)</summary>
+    </key>
+
+    <!-- Terminal & Overrides -->
+    <key name="terminal-command" type="s">
+      <default>''</default>
+      <summary>Custom terminal executable (empty = auto-detect via xdg-terminal-exec)</summary>
+    </key>
+
+    <key name="hardware-package-patterns" type="as">
+      <default>['linux', 'linux-cachyos', 'linux-zen', 'linux-lts', 'linux-hardened', 'linux-image-*', 'kernel-core', 'kernel-default', 'kernel-longterm', 'amd-ucode', 'intel-ucode', 'linux-firmware*', 'sof-firmware', 'nvidia*', 'mesa*', 'vulkan-*']</default>
+      <summary>Package name patterns classified as hardware or kernel updates</summary>
+    </key>
+
+    <key name="name-overrides" type="a{ss}">
+      <default>{}</default>
+      <summary>User-defined display name overrides keyed by raw package name</summary>
+    </key>
+
+  </schema>
+</schemalist>

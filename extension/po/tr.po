@@ -1,0 +1,685 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: refit 1\n"
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "All"
+msgstr "Tümü"
+
+msgid "Hardware"
+msgstr "Donanım"
+
+msgid "Hardware / Kernel"
+msgstr "Donanım / Çekirdek"
+
+msgid "Hardware & Kernel Updates"
+msgstr "Donanım ve Çekirdek Güncellemesi"
+
+msgid "System"
+msgstr "Sistem"
+
+msgid "Apps"
+msgstr "Uygulamalar"
+
+msgid "Dev"
+msgstr "Geliştirici"
+
+msgid "Restart Required"
+msgstr "Yeniden Başlatma Gerekli"
+
+msgid "Click to restart and apply pending system updates"
+msgstr "Bekleyen sistem güncellemelerini tamamlamak için tıklayın"
+
+msgid "Restart required to finish updates"
+msgstr "Güncellemeleri tamamlamak için yeniden başlatma gerekli"
+
+msgid "Checking update sources…"
+msgstr "Güncelleme kaynakları denetleniyor…"
+
+msgid "Running at idle priority in the background"
+msgstr "Arka planda düşük öncelikle çalışıyor"
+
+msgid "Everything is up to date"
+msgstr "Her şey güncel"
+
+msgid "Refit will notify you quietly when updates arrive"
+msgstr "Yeni güncellemeler geldiğinde Refit sessizce haber verir"
+
+msgid "Updating in Background…"
+msgstr "Arka Planda Güncelleniyor…"
+
+msgid "Checking for Updates…"
+msgstr "Güncellemeler Denetleniyor…"
+
+msgid "System Up to Date"
+msgstr "Sisteminiz Güncel"
+
+msgid "Updates Available"
+msgstr "Güncelleme Hazır"
+
+msgid "Companion Engine Active"
+msgstr "Companion Motoru Etkin"
+
+msgid "Standalone Mode"
+msgstr "Tekil Mod"
+
+msgid "Check Now"
+msgstr "Şimdi Denetle"
+
+msgid "more updates…"
+msgstr "güncelleme daha…"
+
+msgid "Updating…"
+msgstr "Güncelleniyor…"
+
+msgid "Silent Update"
+msgstr "Sessiz Güncelle"
+
+msgid "Open GUI"
+msgstr "Uygulamada Aç"
+
+msgid "Terminal"
+msgstr "Terminal"
+
+msgid "Companion"
+msgstr "Companion"
+
+msgid "Standalone"
+msgstr "Tekil Mod"
+
+msgid "Checked"
+msgstr "Son denetim"
+
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "Updates"
+msgstr "Güncellemeler"
+
+msgid "available"
+msgstr "hazır"
+
+msgid "Up to date"
+msgstr "Güncel"
+
+msgid "Hardware update available"
+msgstr "Donanım güncellemesi hazır"
+
+msgid "hardware/kernel"
+msgstr "donanım/çekirdek"
+
+msgid "Security updates available"
+msgstr "Güvenlik güncellemeleri hazır"
+
+msgid "updates available"
+msgstr "güncelleme hazır"
+
+msgid "updates ready"
+msgstr "güncelleme bekliyor"
+
+msgid "System, apps, and tools ready to update"
+msgstr "Sistem, uygulama ve araç güncellemeleri hazır"
+
+msgid "Terminal needed for system packages"
+msgstr "Sistem paketleri için terminal gerekli"
+
+msgid "Install Refit Companion for full silent updates, or continue in Terminal."
+msgstr "Tam sessiz güncelleme için Refit Companion kurun veya Terminal ile devam edin."
+
+msgid "Updates completed"
+msgstr "Güncellemeler tamamlandı"
+
+msgid "Updates finished with warnings"
+msgstr "Güncellemeler uyarılarla tamamlandı"
+
+msgid "A restart is required to finish applying updates."
+msgstr "Güncellemelerin tamamlanması için yeniden başlatma gerekiyor."
+
+msgid "All selected updates finished cleanly."
+msgstr "Seçili tüm güncellemeler sorunsuz tamamlandı."
+
+msgid "Your system is now up to date."
+msgstr "Sisteminiz artık güncel."
+
+msgid "Restart Now"
+msgstr "Şimdi Yeniden Başlat"
+
+msgid "General"
+msgstr "Genel"
+
+msgid "Notification Policy"
+msgstr "Bildirim Politikası"
+
+msgid "All package managers share one calm, consolidated notification with Silent, GUI, and Terminal actions."
+msgstr "Tüm paket yöneticileri; Sessiz, GUI ve Terminal eylemleriyle tek ve sade bir bildirimde birleşir."
+
+msgid "Minimum Update Threshold"
+msgstr "Minimum Güncelleme Eşiği"
+
+msgid "Stay silent when fewer than this many standard updates are pending"
+msgstr "Bu sayıdan az standart güncelleme varken bildirim gönderilmez"
+
+msgid "Always Notify Hardware & Kernel Updates"
+msgstr "Donanım ve Çekirdek Güncellemelerini Her Zaman Bildir"
+
+msgid "Immediately notify for firmware (fwupd), kernel, and critical driver updates regardless of count"
+msgstr "Firmware (fwupd), çekirdek ve kritik sürücü güncellemelerinde sayıya bakmadan anında bildir"
+
+msgid "Always Notify Security Advisories"
+msgstr "Güvenlik Danışmanlıklarını Her Zaman Bildir"
+
+msgid "Bypass the threshold when security advisories are available"
+msgstr "Güvenlik yamaları varsa eşiği beklemeden bildir"
+
+msgid "Smart Boot Gate & Performance"
+msgstr "Akıllı Açılış Kapısı ve Performans"
+
+msgid "Checks run once at idle CPU/IO priority when your desktop is quiet."
+msgstr "Masaüstü sakinleştiğinde düşük CPU/IO önceliğiyle tek seferlik denetim yapar."
+
+msgid "Startup Delay (seconds)"
+msgstr "Açılış Gecikmesi (saniye)"
+
+msgid "Wait after login before performing the first update check"
+msgstr "Oturum açıldıktan sonra ilk denetimden önce bekleme süresi"
+
+msgid "Periodic Re-check Interval (minutes)"
+msgstr "Tekrar Denetim Aralığı (dakika)"
+
+msgid "Set to 0 to check only once after startup"
+msgstr "Yalnızca açılışta bir kez denetlemek için 0 yapın"
+
+msgid "Pause on Metered Connections"
+msgstr "Tarifeli Bağlantılarda Duraklat"
+
+msgid "Skip automatic checks over mobile hotspots"
+msgstr "Mobil erişim noktalarında otomatik denetimi atla"
+
+msgid "Pause on Power Saver"
+msgstr "Güç Tasarrufunda Duraklat"
+
+msgid "Respect battery and Power Saver profile"
+msgstr "Pil ve Güç Tasarrufu profiline saygı göster"
+
+msgid "Defer While Fullscreen"
+msgstr "Tam Ekranda Ertele"
+
+msgid "Avoid checks and notifications during games or videos"
+msgstr "Oyun veya tam ekran video sırasında denetim ve bildirimden kaçın"
+
+msgid "Appearance"
+msgstr "Görünüm"
+
+msgid "GNOME Shell Integration"
+msgstr "GNOME Shell Entegrasyonu"
+
+msgid "Designed to stay invisible until your attention is genuinely needed."
+msgstr "Gerçekten ilginiz gerekene kadar görünmez kalacak şekilde tasarlandı."
+
+msgid "Indicator Placement"
+msgstr "Gösterge Konumu"
+
+msgid "Show in the top bar or tuck inside Quick Settings"
+msgstr "Üst çubukta göster veya Hızlı Ayarlar içine gizle"
+
+msgid "Top Bar"
+msgstr "Üst Çubuk"
+
+msgid "Quick Settings"
+msgstr "Hızlı Ayarlar"
+
+msgid "Hide When Up to Date"
+msgstr "Güncelken Gizle"
+
+msgid "Keep the top bar completely clean when no updates are waiting"
+msgstr "Bekleyen güncelleme yokken üst çubuğu tamamen temiz tut"
+
+msgid "Show Compact Update Count"
+msgstr "Kompakt Güncelleme Sayısını Göster"
+
+msgid "Display tabular numeric badge next to the status icon"
+msgstr "Durum simgesinin yanında hizalı sayısal rozet göster"
+
+msgid "Terminal Integration"
+msgstr "Terminal Entegrasyonu"
+
+msgid "Auto-detects xdg-terminal-exec, Ptyxis, Console, Ghostty, Alacritty, or Kitty when left empty."
+msgstr "Boş bırakıldığında xdg-terminal-exec, Ptyxis, Console, Ghostty, Alacritty veya Kitty otomatik algılanır."
+
+msgid "Custom Terminal Executable"
+msgstr "Özel Terminal Komutu"
+
+msgid "Providers"
+msgstr "Sağlayıcılar"
+
+msgid "Update Sources"
+msgstr "Güncelleme Kaynakları"
+
+msgid "Detected package managers on this machine are checked in parallel with automatic deduplication."
+msgstr "Bu sistemde algılanan paket yöneticileri çift sayım olmadan paralel denetlenir."
+
+msgid "Operating System Packages"
+msgstr "İşletim Sistemi Paketleri"
+
+msgid "AUR Helpers"
+msgstr "AUR Yardımcıları"
+
+msgid "Not installed"
+msgstr "Kurulu değil"
+
+msgid "Hardware Firmware (fwupd)"
+msgstr "Donanım Yazılımı (fwupd)"
+
+msgid "UEFI, NVMe, Thunderbolt, peripherals"
+msgstr "UEFI, NVMe, Thunderbolt, çevre birimleri"
+
+msgid "Flatpak"
+msgstr "Flatpak"
+
+msgid "System and user Flatpak applications"
+msgstr "Sistem ve kullanıcı Flatpak uygulamaları"
+
+msgid "Snap"
+msgstr "Snap"
+
+msgid "Direct snapd Unix socket"
+msgstr "Doğrudan snapd Unix soketi"
+
+msgid "Developer Ecosystems"
+msgstr "Geliştirici Ekosistemleri"
+
+msgid "Detected"
+msgstr "Algılandı"
+
+msgid "Inactive"
+msgstr "Etkin değil"
+
+msgid "Hardware & Kernel Classification"
+msgstr "Donanım ve Çekirdek Sınıflandırması"
+
+msgid "Priority Package Patterns"
+msgstr "Öncelikli Paket Desenleri"
+
+msgid "Packages matching these patterns always bypass the notification threshold"
+msgstr "Bu desenlerle eşleşen paketler bildirim eşiğini her zaman atlar"
+
+msgid "Refit Companion Engine"
+msgstr "Refit Companion Motoru"
+
+msgid "Refit works standalone in pure GJS. Installing the optional open-source Rust Companion unlocks the adaptive GTK4/Adwaita GUI, Ratatui TUI, parallel pre-downloads, raw log indexing, and custom icon/font/cursor tracking."
+msgstr "Refit saf GJS ile tek başına çalışır. İsteğe bağlı açık kaynak Rust Companion kurulduğunda adaptif GTK4/Adwaita GUI, Ratatui TUI, paralel ön-indirme, raw log indeksleme ve özel ikon/font/cursor takibi açılır."
+
+msgid "Companion Status"
+msgstr "Companion Durumu"
+
+msgid "Connected"
+msgstr "Bağlı"
+
+msgid "active update sources detected on this system"
+msgstr "aktif güncelleme kaynağı bu sistemde algılandı"
+
+msgid "Automatically adapts to Light/Dark themes and your GNOME Accent Color."
+msgstr "Açık/Koyu temalara ve GNOME vurgu renginize otomatik uyum sağlar."
+
+msgid "Show in the top bar or tuck cleanly inside Quick Settings"
+msgstr "Üst çubukta göster veya Hızlı Ayarlar içine derli toplu gizle"
+
+msgid "Auto-detected terminal"
+msgstr "Otomatik algılanan terminal"
+
+msgid "No supported terminal detected in PATH; enter a custom executable below."
+msgstr "PATH içinde desteklenen terminal bulunamadı; aşağıya özel komut girin."
+
+msgid "Custom Terminal Executable (optional)"
+msgstr "Özel Terminal Komutu (isteğe bağlı)"
+
+msgid "Detected package managers are queried in parallel at idle priority with automatic deduplication."
+msgstr "Algılanan paket yöneticileri çift sayım olmadan düşük öncelikle paralel sorgulanır."
+
+msgid "Packages matching these glob patterns always bypass the notification threshold."
+msgstr "Bu glob desenleriyle eşleşen paketler bildirim eşiğini her zaman atlar."
+
+msgid "active patterns"
+msgstr "aktif desen"
+
+msgid "Remove pattern"
+msgstr "Deseni kaldır"
+
+msgid "Add pattern (e.g. amdgpu*, kernel-*)"
+msgstr "Desen ekle (ör. amdgpu*, kernel-*)"
+
+msgid "Custom Display Name Overrides"
+msgstr "Özel Görünen Ad Tanımları"
+
+msgid "Optional overrides in `raw-package=Display Name` format when you want a custom label."
+msgstr "İstediğiniz paketler için `paket-adi=Görünen Ad` biçiminde özel ad tanımlayın."
+
+msgid "Saved Overrides"
+msgstr "Kayıtlı Özel Adlar"
+
+msgid "overrides"
+msgstr "özel ad"
+
+msgid "Remove override"
+msgstr "Özel adı kaldır"
+
+msgid "Add override (raw-name=Display Name)"
+msgstr "Özel ad ekle (paket-adi=Görünen Ad)"
+
+msgid "Companion Service"
+msgstr "Companion Servisi"
+
+msgid "Version & License"
+msgstr "Sürüm ve Lisans"
+
+msgid "First check scheduled for"
+msgstr "İlk denetim saati:"
+
+msgid "Waiting for idle system…"
+msgstr "Sistemin sakinleşmesi bekleniyor…"
+
+msgid "Delayed after startup to keep your desktop fast"
+msgstr "Açılış hızını korumak için kısa süre bekleniyor"
+
+msgid "Next automatic check"
+msgstr "Sonraki otomatik denetim"
+
+msgid "Check Scheduled"
+msgstr "Denetim Planlandı"
+
+msgid "Scheduled"
+msgstr "Planlanan"
+
+msgid "Full Engine (Companion)"
+msgstr "Tam Motor (Companion)"
+
+msgid "Built-in Extension Mode"
+msgstr "Yerleşik Uzantı Modu"
+
+msgid "Full Engine"
+msgstr "Tam Motor"
+
+msgid "Built-in Mode"
+msgstr "Yerleşik Mod"
+
+msgid "Last"
+msgstr "Son"
+
+msgid "Next"
+msgstr "Sonraki"
+
+msgid "Checking…"
+msgstr "Denetleniyor…"
+
+msgid "Check"
+msgstr "Denetim"
+
+msgid "Restart required"
+msgstr "Yeniden başlatma gerekli"
+
+msgid "Working Mode & Companion Engine"
+msgstr "Çalışma Modu ve Companion Motoru"
+
+msgid "Built-in Mode runs directly inside the GNOME Shell extension with zero extra installation. Installing the optional open-source Refit Companion upgrades it to Full Engine mode with the adaptive GTK4/Adwaita GUI, Ratatui TUI, parallel pre-downloads, raw log indexing, and custom icon/font/cursor tracking."
+msgstr "Yerleşik Mod ek kurulum gerektirmeden doğrudan GNOME uzantısı içinde çalışır. İsteğe bağlı açık kaynak Refit Companion kurulduğunda Tam Motor moduna geçerek adaptif GTK4/Adwaita arayüzü, Ratatui TUI, paralel ön-indirme, ham log indeksleme ve özel ikon/font/cursor takibini açar."
+
+msgid "Active Mode"
+msgstr "Etkin Çalışma Modu"
+
+msgid "Built-in Mode (Extension only) · D-Bus: dev.mo4tal.Refit"
+msgstr "Yerleşik Mod (Yalnızca uzantı) · D-Bus: dev.mo4tal.Refit"
+
+msgid "Full Engine active via Refit Companion (dev.mo4tal.Refit)"
+msgstr "Tam Motor etkin — Refit Companion bağlı (dev.mo4tal.Refit)"
+
+msgid "Loading…"
+msgstr "Yükleniyor…"
+
+msgid "Notification Priority"
+msgstr "Bildirim Önceliği"
+
+msgid "Controls how prominently GNOME Shell presents the update banner"
+msgstr "GNOME Shell'in güncelleme bildirimini ne kadar belirgin göstereceğini belirler"
+
+msgid "Low (Silent Tray)"
+msgstr "Düşük (Sessiz Bildirim Tepsisi)"
+
+msgid "Normal (Standard Banner)"
+msgstr "Normal (Standart Bildirim)"
+
+msgid "High (Persistent)"
+msgstr "Yüksek (Kalıcı Bildirim)"
+
+msgid "Smart Boot Gate & Performance Tuning"
+msgstr "Akıllı Açılış Kapısı ve Performans Ayarları"
+
+msgid "Fine-tune startup delay, CPU load ceiling, and background concurrency to guarantee zero desktop stutter."
+msgstr "Masaüstünde sıfır takılma için açılış gecikmesi, CPU yük sınırı ve eşzamanlılık ayarlarını ince ayarlayın."
+
+msgid "CPU Load Ceiling (%)"
+msgstr "CPU Yük Sınırı (%)"
+
+msgid "Defer automatic checks when 1-minute system load exceeds this percentage of CPU cores"
+msgstr "1 dakikalık sistem yükü bu çekirdek yüzdesini aşarsa otomatik denetimi ertele"
+
+msgid "Max Concurrent Provider Checks"
+msgstr "Eşzamanlı Sağlayıcı Sınırı"
+
+msgid "Lower values (1–2) minimize disk I/O spikes; higher values (3–4) finish slightly faster"
+msgstr "Düşük değerler (1–2) disk yükünü en aza indirir; yüksek değerler (3–4) biraz daha hızlı biter"
+
+msgid "Indicator & Shell Placement"
+msgstr "Gösterge ve Kabuk Yerleşimi"
+
+msgid "Place in the top bar or keep inside the Quick Settings drawer"
+msgstr "Üst çubuğa yerleştir veya Hızlı Ayarlar çekmecesinde tut"
+
+msgid "Top Bar Alignment"
+msgstr "Üst Çubuk Hizalaması"
+
+msgid "Where Refit appears when placed in the top bar"
+msgstr "Üst çubuk modunda Refit'in görüneceği bölge"
+
+msgid "Right (System Area)"
+msgstr "Sağ (Sistem Alanı)"
+
+msgid "Center (Clock Area)"
+msgstr "Orta (Saat Alanı)"
+
+msgid "Left (Activities Area)"
+msgstr "Sol (Etkinlikler Alanı)"
+
+msgid "Hide Top Bar Icon When Up to Date"
+msgstr "Güncelken Üst Çubuk Simgesini Gizle"
+
+msgid "Highlight Hardware / Kernel Updates"
+msgstr "Donanım ve Çekirdek Güncellemelerini Vurgula"
+
+msgid "Display a subtle amber dot when firmware or kernel updates are ready"
+msgstr "Firmware veya çekirdek güncellemesi hazır olduğunda kehribar nokta göster"
+
+msgid "Popover Layout & Density"
+msgstr "Açılır Menü Düzeni ve Yoğunluğu"
+
+msgid "Customize what appears inside the quick dropdown menu."
+msgstr "Hızlı açılır menü içinde nelerin görüneceğini özelleştirin."
+
+msgid "Maximum Preview Rows"
+msgstr "Maksimum Önizleme Satırı"
+
+msgid "Maximum number of packages rendered inside the scrollable popover list"
+msgstr "Kaydırılabilir menü listesinde gösterilecek en fazla paket sayısı"
+
+msgid "Show Category Filter Pills"
+msgstr "Kategori Filtre Çubuğunu Göster"
+
+msgid "Allow filtering All / Hardware / System / Apps / Dev inside the popover"
+msgstr "Menü içinde Tümü / Donanım / Sistem / Uygulama / Geliştirici filtrelemesine izin ver"
+
+msgid "Show Next Check Schedule in Footer"
+msgstr "Alt Bilgide Sonraki Denetim Saatini Göster"
+
+msgid "Display both last checked time and next scheduled check time"
+msgstr "Hem son denetim hem de bir sonraki planlanan denetim saatini göster"
+
+msgid "Detected Package Managers"
+msgstr "Algılanan Paket Yöneticileri"
+
+msgid "Each detected source shows its exact binary/socket path. Duplicate OS providers are automatically deduplicated."
+msgstr "Algılanan her kaynak tam dosya/soket yoluyla gösterilir; çift sayımlar otomatik elenir."
+
+msgid "Restore Default Hardware Patterns"
+msgstr "Varsayılan Donanım Desenlerini Geri Yükle"
+
+msgid "Reset priority patterns back to the curated Linux kernel & driver list"
+msgstr "Öncelikli desenleri varsayılan Linux çekirdek ve sürücü listesine sıfırla"
+
+msgid "Restore"
+msgstr "Geri Yükle"
+
+msgid "How Full Engine Mode Is Detected"
+msgstr "Tam Motor Modu Nasıl Tespit Edilir?"
+
+msgid "Refit checks Session D-Bus (`dev.mo4tal.Refit`) via `ListActivatableNames` and `NameHasOwner`. When `dev.mo4tal.Refit.service` is registered, GNOME Shell delegates heavy scanning, icon resolution, SQLite caching, and raw logging to the native Rust `refitd` process (0 ms compositor blocking)."
+msgstr "Refit, Session D-Bus üzerinde `dev.mo4tal.Refit` servisini `ListActivatableNames` ve `NameHasOwner` ile denetler. `dev.mo4tal.Refit.service` kayıtlıysa GNOME Shell tüm tarama, logo tespiti, SQLite önbellek ve ham log işlerini yerel Rust `refitd` sürecine devreder (0 ms arayüz bloklaması)."
+
+msgid "Active Engine Mode"
+msgstr "Etkin Motor Modu"
+
+msgid "Checking Session D-Bus (dev.mo4tal.Refit)…"
+msgstr "Session D-Bus (dev.mo4tal.Refit) denetleniyor…"
+
+msgid "Re-probe D-Bus status"
+msgstr "D-Bus durumunu yeniden denetle"
+
+msgid "Installed Companion Components & Exact Paths"
+msgstr "Kurulu Tam Motor Bileşenleri ve Tam Konumları"
+
+msgid "Exact filesystem locations probed by Refit on this machine."
+msgstr "Refit'in bu sistemde denetlediği gerçek dosya sistemi konumları."
+
+msgid "D-Bus Activation File"
+msgstr "D-Bus Aktivasyon Dosyası"
+
+msgid "Not found"
+msgstr "Bulunamadı"
+
+msgid "Registered"
+msgstr "Kayıtlı"
+
+msgid "Missing"
+msgstr "Eksik"
+
+msgid "Background Service (refitd)"
+msgstr "Arka Plan Servisi (refitd)"
+
+msgid "Installed"
+msgstr "Kurulu"
+
+msgid "Adaptive GTK4/Adwaita App (refit-gui)"
+msgstr "Adaptif GTK4/Adwaita Uygulaması (refit-gui)"
+
+msgid "Adaptive Terminal App (refit-tui)"
+msgstr "Adaptif Terminal Uygulaması (refit-tui)"
+
+msgid "Open"
+msgstr "Aç"
+
+msgid "Root Polkit Broker (refit-helper)"
+msgstr "Root Polkit Yardımcısı (refit-helper)"
+
+msgid "Optional root helper not installed (user/Flatpak & Terminal updates still work)"
+msgstr "İsteğe bağlı root yardımcısı kurulu değil (kullanıcı/Flatpak ve Terminal güncellemeleri çalışır)"
+
+msgid "Optional"
+msgstr "İsteğe Bağlı"
+
+msgid "Data, Cache & Raw Log Directories"
+msgstr "Veri, Önbellek ve Ham Log Dizinleri"
+
+msgid "Refit keeps caches, logs, and custom asset configs strictly inside standard XDG directories."
+msgstr "Refit tüm önbellek, ham log ve özel varlık ayarlarını standart XDG dizinlerinde tutar."
+
+msgid "SQLite Cache & History"
+msgstr "SQLite Önbellek ve Geçmiş"
+
+msgid "Rollback Checkpoints"
+msgstr "Geri Dönüş Noktaları"
+
+msgid "Active Themes, Wired/Wireless Hardware & System Harmony"
+msgstr "Aktif Temalar, Kablolu/Kablosuz Donanım ve Sistem Uyumu"
+
+msgid "Every inspection layer and each of the 39 supported package managers can be toggled individually."
+msgstr "Her analiz katmanı ve desteklenen 39 paket yöneticisinin tamamı tek tek açılıp kapatılabilir."
+
+msgid "Watch Active Icon Theme"
+msgstr "Seçili İkon Paketini İzle"
+
+msgid "Check package or Git updates for your currently selected icon pack"
+msgstr "Şu an seçili olan ikon paketinizin depo veya Git güncellemelerini denetle"
+
+msgid "Watch Active Cursor Theme"
+msgstr "Seçili İmleç (Cursor) Temasını İzle"
+
+msgid "Check updates for your active pointer/cursor pack"
+msgstr "Aktif fare imleci paketinizin güncellemelerini denetle"
+
+msgid "Watch Active GTK & Shell Themes"
+msgstr "Seçili GTK ve Kabuk Temalarını İzle"
+
+msgid "Check updates for your active application and shell themes"
+msgstr "Aktif uygulama ve GNOME kabuk temalarınızın güncellemelerini denetle"
+
+msgid "Watch Active System Fonts"
+msgstr "Seçili Sistem Yazı Tiplerini İzle"
+
+msgid "Verify and check updates for your active UI and monospace fonts"
+msgstr "Aktif arayüz ve monospace yazı tiplerini referans alarak güncelliğini doğrula"
+
+msgid "Analyze Wired, 2.4GHz Wireless & Bluetooth Devices"
+msgstr "Kablolu, 2.4GHz Kablosuz ve Bluetooth Cihazları Analiz Et"
+
+msgid "Inspect PCIe, wired USB, 2.4GHz dongles, and Bluetooth peripherals"
+msgstr "PCIe, kablolu USB, 2.4GHz alıcılar ve Bluetooth çevre birimlerini denetle"
+
+msgid "Detect Missing Kernel, Vulkan & VA-API Drivers"
+msgstr "Eksik Çekirdek, Vulkan ve VA-API Sürücülerini Tespit Et"
+
+msgid "Identify unbound hardware and missing graphics/microcode packages"
+msgstr "Sürücüsüz kalan donanımları ve eksik grafik/mikro-kod paketlerini otomatik bul"
+
+msgid "System Harmony & High-Hz (165Hz+) Continuity"
+msgstr "Sistem Uyumu ve Yüksek Yenileme Hızı (165Hz+) Akıcılığı"
+
+msgid "Verify GDM login refresh rate sync, GTK4/Wayland frame clock, Flatpak themes, and boot integrity"
+msgstr "GDM giriş ekranı Hz eşitlemesi, GTK4/Wayland kare saati, Flatpak temaları ve önyükleme bütünlüğünü doğrula"
+
+msgid "Individual Package Manager Controls (39 Supported)"
+msgstr "Tekil Paket Yöneticisi Kontrolleri (39 Desteklenen)"
+
+msgid "Toggle any individual OS, container, runtime, or language package manager on or off"
+msgstr "Herhangi bir işletim sistemi, konteyner, çalışma zamanı veya dil paket yöneticisini tek tek açıp kapatın"
+
+msgid "Lossless Raw Logs & Events"
+msgstr "Kayıpsız Ham Loglar ve Olaylar"
+
+msgid "Custom Assets Configuration"
+msgstr "Özel Varlık Yapılandırması"
+
+msgid "Open folder"
+msgstr "Klasörü aç"
+
+msgid "Extension Version & EGO Compliance"
+msgstr "Uzantı Sürümü ve EGO Uyumluluğu"
+
+msgid "Running live on Session D-Bus (dev.mo4tal.Refit)"
+msgstr "Session D-Bus üzerinde canlı çalışıyor (dev.mo4tal.Refit)"
+
+msgid "Registered for instant on-demand D-Bus activation (dev.mo4tal.Refit)"
+msgstr "İsteğe bağlı anlık D-Bus aktivasyonu için kayıtlı (dev.mo4tal.Refit)"
+
+msgid "Built-in Extension Mode — install Refit Companion to enable Full Engine"
+msgstr "Yerleşik Uzantı Modu — Tam Motor için Refit Companion kurun"

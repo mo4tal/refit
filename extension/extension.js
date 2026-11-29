@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Refit GNOME Shell Extension — Main Entry Point (GNOME Shell 46-51, 100% EGO Compliant)
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import { Extension, gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+
+import { SmartBootGate } from './lib/bootGate.js';
+import { CompanionBridge } from './lib/companion.js';
+import { formatBytes } from './lib/compat.js';
+import { MetadataResolver } from './lib/metadata.js';
+import { RefitPanelIndicator, RefitQuickIndicator } from './lib/panel.js';
+import { scanStandalone } from './lib/providers.js';
+import { evaluateNotification } from './lib/urgency.js';
+import {
+    checkRebootRequired,
+    launchGuiUpdate,
+    launchTerminalUpdate,
+    runSilentUpdate,
+} from './lib/updater.js';
+
+export default class RefitExtension extends Extension {
+    enable() {
+        this._settings = this.getSettings();
+        this._cancellable = new Gio.Cancellable();
+        this._metadata = new MetadataResolver();
+        this._notifSource = null;
+        this._indicator = null;
+        this._lastNotifiedKey = '';
+
+        this._state = {
+            items: [],
+            errors: [],
+            busy: false,
+            updating: false,
+            hasCheckedOnce: false,
+            rebootRequired: checkRebootRequired(),
+            companionAvailable: false,
+            lastCheckedLabel: '',
+            nextCheckLabel: null,
+            nextCheckReason: 'boot',
+        };
+
+        this._companion = new CompanionBridge({
+            onSnapshotUpdated: () => this._syncFromCompanion(),
+            onFinished: info => this._onCompanionFinished(info),
+        });
+
+        this._mountIndicator();
+
+        this._settingsIds = [
+            this._settings.connect('changed::indicator-placement', () => this._mountIndicator()),
+            this._settings.connect('changed::panel-position', () => this._mountIndicator()),
+            this._settings.connect('changed::hide-when-up-to-date', () => this._refreshUi()),
+            this._settings.connect('changed::show-count-badge', () => this._refreshUi()),
+            this._settings.connect('changed::show-critical-dot', () => this._refreshUi()),
+            this._settings.connect('changed::popover-max-items', () => this._refreshUi()),
+            this._settings.connect('changed::show-filter-pills', () => this._refreshUi()),
+            this._settings.connect('changed::show-next-check-time', () => this._refreshUi()),
+        ];
+
+        this._bootGate = new SmartBootGate(
+            this._settings,
+            () => Boolean(global.display.get_focus_window()?.is_fullscreen()),
+            () => this._runCheck(false),
+            (nextLabel, reason) => {
+                if (!this._state)
+                    return;
+                this._state.nextCheckLabel = nextLabel;
+                this._state.nextCheckReason = reason;
+                this._refreshUi();
+            }
+        );
+        this._bootGate.start();
+
+        // Non-blocking early probe so UI shows "Full Engine" immediately when Companion is installed
+        this._companion.probe().then(avail => {
+            if (!this._state || this._cancellable?.is_cancelled())
+                return;
+            this._state.companionAvailable = avail;
+            this._refreshUi();
+        }).catch(() => {});
+    }
+
+    /** Strictly synchronous cleanup — mandatory for GNOME Shell 51+ and EGO review. */
+    disable() {
+        if (this._cancellable) {
+            this._cancellable.cancel();
+            this._cancellable = null;
+        }
+
+        if (this._bootGate) {
+            this._bootGate.destroy();
+            this._bootGate = null;
+        }
+
+        if (this._companion) {
+            this._companion.destroy();
+            this._companion = null;
+        }
+
+        if (this._metadata) {
+            this._metadata.destroy();
+            this._metadata = null;
+        }
+
+        if (this._settings && this._settingsIds) {
+            for (const id of this._settingsIds)
+                this._settings.disconnect(id);
+            this._settingsIds = null;
+        }
+        this._settings = null;
+
+        this._unmountIndicator();
+
+        if (this._notifSource) {
+            this._notifSource.destroy();
+            this._notifSource = null;
+        }
+
+        this._state = null;
+    }
+
+    _mountIndicator() {
+        this._unmountIndicator();
+        const actions = {
+            onSilent: () => this._startSilent(),
+            onGui: () => launchGuiUpdate(this._companion, () => this.openPreferences()),
+            onTerminal: () => launchTerminalUpdate(this._settings, this._companion),
+            onRefresh: () => this._runCheck(true),
+            onPrefs: () => this.openPreferences(),
+            onReboot: () => this._requestReboot(),
+        };
+
+        const placement = this._settings.get_string('indicator-placement');
+        if (placement === 'quick-settings') {
+            this._indicator = new RefitQuickIndicator(this.path, this._settings, actions, _);
+            Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
+        } else {
+            const boxPos = this._settings.get_string('panel-position') || 'right';
+            this._indicator = new RefitPanelIndicator(this.path, this._settings, actions, _);
+            Main.panel.addToStatusArea(this.uuid, this._indicator, 0, boxPos);
+        }
+        this._refreshUi();
+    }
+
+    _unmountIndicator() {
+        if (this._indicator) {
+            this._indicator.destroy();
+            this._indicator = null;
+        }
+    }
+
+    _refreshUi() {
+        if (this._indicator && this._state)
+            this._indicator.updateState(this._state);
+    }
+
+    async _runCheck(force) {
+        if (!this._state || this._state.busy || this._state.updating)
+            return;
+
+        this._state.busy = true;
+        this._refreshUi();
+
+        try {
+            const hasCompanion = await this._companion.probe();
+            if (!this._state || this._cancellable.is_cancelled())
+                return;
+
+            this._state.companionAvailable = hasCompanion;
+
+            if (hasCompanion) {
+                await this._companion.checkUpdates(force);
+                await this._syncFromCompanion(force);
+            } else {
+                const res = await scanStandalone(this._settings, this._metadata, this._cancellable);
+                if (!this._state || this._cancellable.is_cancelled())
+                    return;
+
+                this._state.items = res.items;
+                this._state.errors = res.errors;
+                this._state.hasCheckedOnce = true;
+                this._state.rebootRequired = checkRebootRequired();
+                this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+                this._maybeNotify(force);
+            }
+        } catch (err) {
+            if (this._cancellable && !this._cancellable.is_cancelled())
+                console.error(`[Refit] Check failed: ${err.message ?? err}`);
+        } finally {
+            if (this._state) {
+                this._state.busy = false;
+                this._refreshUi();
+            }
+        }
+    }
+
+    async _syncFromCompanion(force = false) {
+        if (!this._state || !this._companion?.available)
+            return;
+        try {
+            const snap = await this._companion.getSnapshot();
+            if (!this._state || !snap)
+                return;
+            this._state.items = snap.items ?? [];
+            this._state.hasCheckedOnce = true;
+            this._state.rebootRequired = Boolean(snap.reboot_required) || checkRebootRequired();
+            this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+            this._refreshUi();
+            this._maybeNotify(force);
+        } catch (err) {
+            console.error(`[Refit] Companion sync failed: ${err.message ?? err}`);
+        }
+    }
+
+    _maybeNotify(force) {
+        if (!this._state || !this._settings)
+            return;
+
+        if (!force && this._settings.get_boolean('skip-on-fullscreen')) {
+            if (global.display.get_focus_window()?.is_fullscreen())
+                return;
+        }
+
+        const verdict = evaluateNotification(this._state.items, {
+            minThreshold: this._settings.get_int('min-notification-threshold'),
+            alwaysNotifyHardware: this._settings.get_boolean('always-notify-hardware'),
+            alwaysNotifySecurity: this._settings.get_boolean('always-notify-security'),
+        });
+
+        if (!verdict.shouldNotify)
+            return;
+
+        const key = `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}`;
+        if (!force && key === this._lastNotifiedKey)
+            return;
+        this._lastNotifiedKey = key;
+
+        const sizeStr = verdict.totalBytes > 0 ? ` · ${formatBytes(verdict.totalBytes)}` : '';
+        let title;
+        let body;
+        if (verdict.reason === 'hardware') {
+            title = _('Hardware update available');
+            body = `${verdict.total} ${_('updates ready')} (${verdict.hardwareCount} ${_('hardware/kernel')})${sizeStr}`;
+        } else if (verdict.reason === 'security') {
+            title = _('Security updates available');
+            body = `${verdict.total} ${_('updates ready')}${sizeStr}`;
+        } else {
+            title = `${verdict.total} ${_('updates available')}`;
+            body = `${_('System, apps, and tools ready to update')}${sizeStr}`;
+        }
+
+        this._sendNotification(title, body, [
+            { label: _('Silent Update'), cb: () => this._startSilent() },
+            { label: _('Open GUI'), cb: () => launchGuiUpdate(this._companion, () => this.openPreferences()) },
+            { label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion) },
+        ]);
+    }
+
+    async _startSilent() {
+        if (!this._state || this._state.updating)
+            return;
+
+        this._state.updating = true;
+        this._refreshUi();
+
+        try {
+            const res = await runSilentUpdate(this._state.items, this._companion, this._cancellable);
+            if (!this._state || this._cancellable.is_cancelled())
+                return;
+
+            if (res.message === 'companion_started')
+                return;
+
+            if (res.needsTerminal) {
+                this._sendNotification(
+                    _('Terminal needed for system packages'),
+                    _('Install Refit Companion for full silent updates, or continue in Terminal.'),
+                    [{ label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion) }]
+                );
+            } else {
+                this._state.rebootRequired = res.rebootRequired;
+                const actions = res.rebootRequired
+                    ? [{ label: _('Restart Now'), cb: () => this._requestReboot() }]
+                    : [];
+                this._sendNotification(
+                    _('Updates completed'),
+                    res.rebootRequired ? _('A restart is required to finish applying updates.') : _('All selected updates finished cleanly.'),
+                    actions
+                );
+            }
+        } catch (err) {
+            if (!this._cancellable?.is_cancelled())
+                console.error(`[Refit] Silent update error: ${err.message ?? err}`);
+        } finally {
+            if (this._state) {
+                this._state.updating = false;
+                this._refreshUi();
+            }
+        }
+    }
+
+    _onCompanionFinished(info) {
+        if (!this._state)
+            return;
+        this._state.updating = false;
+        this._state.rebootRequired = Boolean(info.rebootRequired);
+        this._refreshUi();
+
+        const actions = info.rebootRequired
+            ? [{ label: _('Restart Now'), cb: () => this._requestReboot() }]
+            : [];
+        this._sendNotification(
+            info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
+            info.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
+            actions
+        );
+    }
+
+    _sendNotification(title, body, actions = []) {
+        if (!this._notifSource) {
+            this._notifSource = new MessageTray.Source({
+                title: 'Refit',
+                iconName: 'software-update-available-symbolic',
+            });
+            Main.messageTray.add(this._notifSource);
+            this._notifSource.connect('destroy', () => {
+                this._notifSource = null;
+            });
+        }
+
+        const urgSetting = this._settings?.get_string('notification-urgency') ?? 'normal';
+        const urgency = urgSetting === 'high'
+            ? MessageTray.Urgency.HIGH
+            : (urgSetting === 'low' ? MessageTray.Urgency.LOW : MessageTray.Urgency.NORMAL);
+
+        const notif = new MessageTray.Notification({
+            source: this._notifSource,
+            title,
+            body,
+            urgency,
+        });
+
+        for (const act of actions)
+            notif.addAction(act.label, act.cb);
+
+        this._notifSource.addNotification(notif);
+    }
+
+    _requestReboot() {
+        try {
+            Gio.DBus.session.call(
+                'org.gnome.SessionManager',
+                '/org/gnome/SessionManager',
+                'org.gnome.SessionManager',
+                'Reboot',
+                null,
+                null,
+                Gio.DBusCallFlags.NONE,
+                -1,
+                null,
+                null
+            );
+        } catch (err) {
+            console.error(`[Refit] Reboot request failed: ${err.message ?? err}`);
+        }
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "refit-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "refit-tui"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = "0.28"
+ratatui = "0.29"
+refit-core = { path = "../refit-core" }

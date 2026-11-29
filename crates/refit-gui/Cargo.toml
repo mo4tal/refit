@@ -1,0 +1,15 @@
+[package]
+name = "refit-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "refit-gui"
+path = "src/main.rs"
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.8", features = ["v1_6"] }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+refit-core = { path = "../refit-core" }
+serde_json.workspace = true

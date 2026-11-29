@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Refit
+GenericName=System Updater
+GenericName[tr]=Sistem Güncelleyici
+Comment=Universal Linux update, checkpoint & self-healing manager
+Comment[tr]=Evrensel Linux güncelleme, geri dönüş noktası ve otomatik onarım yöneticisi
+Exec=refit-gui
+Icon=software-update-available-symbolic
+Terminal=false
+Categories=System;PackageManager;
+StartupNotify=true
+StartupWMClass=dev.mo4tal.Refit.Gui

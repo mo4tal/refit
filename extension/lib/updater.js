@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 3-Mode Update Orchestrator (Silent / GUI / Terminal) + Reboot Detection
+// EGO-compliant: NEVER invokes `pkexec`, `sudo`, or `sh -c` directly from extension code.
+
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
+import { runCommand } from './subprocess.js';
+
+const TERMINAL_CANDIDATES = [
+    { bin: 'xdg-terminal-exec', flag: null },
+    { bin: 'ptyxis', flag: '--' },
+    { bin: 'kgx', flag: '-e' },
+    { bin: 'ghostty', flag: '-e' },
+    { bin: 'gnome-terminal', flag: '--' },
+    { bin: 'alacritty', flag: '-e' },
+    { bin: 'kitty', flag: '--' },
+    { bin: 'konsole', flag: '-e' },
+];
+
+/**
+ * Resolves the user's preferred terminal emulator safely.
+ * @param {Gio.Settings} settings
+ * @returns {{ bin: string, flag: string|null }|null}
+ */
+export function resolveTerminal(settings) {
+    const custom = settings.get_string('terminal-command').trim();
+    if (custom) {
+        const path = GLib.find_program_in_path(custom);
+        if (path)
+            return { bin: path, flag: '-e' };
+    }
+
+    for (const cand of TERMINAL_CANDIDATES) {
+        const path = GLib.find_program_in_path(cand.bin);
+        if (path)
+            return { bin: path, flag: cand.flag };
+    }
+    return null;
+}
+
+function findCompanionBin(name) {
+    const inPath = GLib.find_program_in_path(name);
+    if (inPath)
+        return inPath;
+    const home = GLib.get_home_dir();
+    for (const dir of [`${home}/.local/bin`, '/usr/local/bin', '/usr/bin']) {
+        const cand = `${dir}/${name}`;
+        if (GLib.file_test(cand, GLib.FileTest.IS_EXECUTABLE))
+            return cand;
+    }
+    return null;
+}
+
+/**
+ * Builds the native distro terminal update argv when `refit-tui` is not installed.
+ * Never uses `sh -c`.
+ * @returns {string[]|null}
+ */
+export function resolveNativeTerminalCommand() {
+    const tui = findCompanionBin('refit-tui');
+    if (tui)
+        return [tui];
+    const has = cmd => GLib.find_program_in_path(cmd);
+    if (has('arch-update'))
+        return [has('arch-update')];
+    if (has('paru'))
+        return [has('paru'), '-Syu'];
+    if (has('yay'))
+        return [has('yay'), '-Syu'];
+    if (has('rpm-ostree'))
+        return [has('rpm-ostree'), 'upgrade'];
+    if (has('bootc'))
+        return [has('bootc'), 'upgrade'];
+    if (has('topgrade'))
+        return [has('topgrade')];
+    if (has('dnf5'))
+        return [has('dnf5'), 'upgrade'];
+    if (has('dnf'))
+        return [has('dnf'), 'upgrade'];
+    if (has('apt'))
+        return [has('apt'), 'upgrade'];
+    if (has('zypper'))
+        return [has('zypper'), 'dup'];
+    if (has('xbps-install'))
+        return [has('xbps-install'), '-Su'];
+    if (has('apk'))
+        return [has('apk'), 'upgrade'];
+    if (has('nixos-rebuild'))
+        return [has('nixos-rebuild'), 'switch', '--upgrade'];
+    return null;
+}
+
+/**
+ * Launches the terminal update mode directly from the live desktop session (preserving WAYLAND_DISPLAY).
+ * @param {Gio.Settings} settings
+ * @param {import('./companion.js').CompanionBridge} companion
+ * @returns {Promise<boolean>}
+ */
+export async function launchTerminalUpdate(settings, companion) {
+    const term = resolveTerminal(settings);
+    const cmd = resolveNativeTerminalCommand();
+    if (term && cmd) {
+        const argv = term.flag ? [term.bin, term.flag, ...cmd] : [term.bin, ...cmd];
+        try {
+            Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+            return true;
+        } catch {
+            // Fall through to companion D-Bus
+        }
+    }
+
+    if (companion?.available)
+        return companion.openTui('overview');
+    return false;
+}
+
+/**
+ * Launches GUI update mode directly from the desktop session (`~/.local/bin/refit-gui` -> Companion D-Bus -> GNOME Software -> Prefs).
+ * @param {import('./companion.js').CompanionBridge} companion
+ * @param {() => void} openPrefsFn
+ * @returns {Promise<boolean>}
+ */
+export async function launchGuiUpdate(companion, openPrefsFn) {
+    const guiBin = findCompanionBin('refit-gui');
+    if (guiBin) {
+        try {
+            Gio.Subprocess.new([guiBin], Gio.SubprocessFlags.NONE);
+            return true;
+        } catch {
+            // Fall through
+        }
+    }
+
+    if (companion?.available) {
+        try {
+            if (await companion.openGui('overview'))
+                return true;
+        } catch {
+            // Fall through
+        }
+    }
+
+    const gnomeSoftware = GLib.find_program_in_path('gnome-software');
+    if (gnomeSoftware) {
+        try {
+            Gio.Subprocess.new([gnomeSoftware, '--mode=updates'], Gio.SubprocessFlags.NONE);
+            return true;
+        } catch {
+            // Fall through
+        }
+    }
+
+    openPrefsFn?.();
+    return true;
+}
+
+/**
+ * Executes Silent Background Update:
+ * - In Companion Mode: delegates to `refitd` (which uses its own system Polkit policy).
+ * - In Standalone Mode: updates Flatpak (built-in Polkit) + fwupd (built-in D-Bus Polkit)
+ *   without ever invoking `pkexec` from the extension. If OS packages need a distro
+ *   terminal (e.g. Arch without companion), reports `needsTerminal: true`.
+ *
+ * @param {object[]} items
+ * @param {import('./companion.js').CompanionBridge} companion
+ * @param {Gio.Cancellable} cancellable
+ * @returns {Promise<{ ok: boolean, updated: number, needsTerminal: boolean, rebootRequired: boolean, message: string }>}
+ */
+export async function runSilentUpdate(items, companion, cancellable) {
+    if (companion?.available) {
+        const ids = items.filter(i => !i.held).map(i => i.id);
+        await companion.startUpdate('silent', ids);
+        return {
+            ok: true,
+            updated: ids.length,
+            needsTerminal: false,
+            rebootRequired: false,
+            message: 'companion_started',
+        };
+    }
+
+    let updated = 0;
+    let needsTerminal = false;
+    const hasFlatpak = items.some(i => i.provider === 'flatpak');
+    const hasOs = items.some(i => ['pacman', 'paru', 'yay', 'apt', 'dnf5', 'zypper', 'xbps'].includes(i.provider));
+
+    if (hasFlatpak && GLib.find_program_in_path('flatpak')) {
+        const res = await runCommand(['flatpak', 'update', '-y', '--noninteractive'], {
+            cancellable,
+            timeoutMs: 300000,
+            lowPriority: false,
+        });
+        if (res.ok)
+            updated += items.filter(i => i.provider === 'flatpak').length;
+    }
+
+    if (hasOs)
+        needsTerminal = true;
+
+    const rebootRequired = checkRebootRequired();
+    return {
+        ok: true,
+        updated,
+        needsTerminal,
+        rebootRequired,
+        message: needsTerminal ? 'os_needs_companion_or_terminal' : 'done',
+    };
+}
+
+/**
+ * Checks whether a system reboot is pending (Debian/Ubuntu marker or kernel module mismatch).
+ * Fast, read-only, zero subprocess.
+ * @returns {boolean}
+ */
+export function checkRebootRequired() {
+    if (GLib.file_test('/run/reboot-required', GLib.FileTest.EXISTS)
+        || GLib.file_test('/var/run/reboot-required', GLib.FileTest.EXISTS))
+        return true;
+
+    try {
+        const [ok, bytes] = GLib.file_get_contents('/proc/sys/kernel/osrelease');
+        if (ok) {
+            const runningKernel = new TextDecoder().decode(bytes).trim();
+            if (runningKernel && !GLib.file_test(`/usr/lib/modules/${runningKernel}`, GLib.FileTest.IS_DIR))
+                return true;
+        }
+    } catch {
+        // Ignore
+    }
+
+    return false;
+}

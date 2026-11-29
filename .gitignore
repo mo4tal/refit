@@ -1,0 +1,12 @@
+# Build & Packaging Outputs
+/target/
+/build/
+extension/schemas/gschemas.compiled
+extension/locale/
+
+# Editor & OS Artifacts
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/

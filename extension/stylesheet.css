@@ -1,0 +1,307 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Refit GNOME Shell Extension — Adaptive Semantic Stylesheet
+ * Strictly isolated under `.refit-*` selectors (zero global GNOME Shell overrides).
+ * Harmonizes with Light/Dark themes and GNOME 47-51 `-st-accent-color`.
+ */
+
+/* --- Top Bar Indicator --- */
+.refit-panel-box {
+    spacing: 5px;
+    padding: 0 2px;
+}
+
+.refit-panel-count {
+    font-size: 0.85em;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.refit-panel-dot-critical {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background-color: #e5a50a;
+}
+
+.refit-panel-busy {
+    opacity: 0.55;
+}
+
+/* --- Host PopupMenuItem (strip extra shell menu padding so inner card fits edge-to-edge) --- */
+.refit-menu-host {
+    padding: 0;
+    margin: 0;
+    background-color: transparent;
+}
+
+/* --- Popover Root Containers (Adaptive: Top Bar vs Quick Settings) --- */
+.refit-popover-root {
+    min-width: 348px;
+    max-width: 376px;
+    padding: 8px 12px 6px 12px;
+    spacing: 10px;
+}
+
+/* Inside Quick Settings, let the parent menu dictate width — NEVER overflow! */
+.refit-popover-root-qs {
+    min-width: 0;
+    max-width: 316px;
+    padding: 4px 4px 2px 4px;
+    spacing: 9px;
+}
+
+/* --- Hero Status Header --- */
+.refit-hero-row {
+    spacing: 10px;
+    padding: 2px 2px 0 2px;
+}
+
+.refit-hero-badge {
+    width: 36px;
+    height: 36px;
+    border-radius: 99px;
+    background-color: rgba(128, 128, 128, 0.16);
+}
+
+.refit-hero-badge-updates {
+    background-color: rgba(53, 132, 228, 0.18);
+    color: -st-accent-color;
+}
+
+.refit-hero-badge-critical {
+    background-color: rgba(229, 165, 10, 0.22);
+    color: #f6d32d;
+}
+
+.refit-hero-badge-clean {
+    background-color: rgba(51, 209, 122, 0.18);
+    color: #33d17a;
+}
+
+.refit-hero-title {
+    font-size: 1.04em;
+    font-weight: 700;
+}
+
+.refit-hero-subtitle {
+    font-size: 0.82em;
+    opacity: 0.68;
+    font-feature-settings: "tnum";
+}
+
+.refit-icon-circle-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 99px;
+    background-color: rgba(128, 128, 128, 0.14);
+    transition-duration: 120ms;
+}
+
+.refit-icon-circle-btn:hover,
+.refit-icon-circle-btn:focus {
+    background-color: rgba(128, 128, 128, 0.26);
+}
+
+/* --- Callout Cards (Hardware / Reboot) --- */
+.refit-callout {
+    border-radius: 12px;
+    padding: 9px 11px;
+    spacing: 10px;
+    background-color: rgba(229, 165, 10, 0.14);
+    border: 1px solid rgba(229, 165, 10, 0.30);
+}
+
+.refit-callout-reboot {
+    background-color: rgba(53, 132, 228, 0.14);
+    border: 1px solid rgba(53, 132, 228, 0.30);
+}
+
+.refit-callout-title {
+    font-size: 0.88em;
+    font-weight: 700;
+}
+
+.refit-callout-sub {
+    font-size: 0.79em;
+    opacity: 0.78;
+    font-feature-settings: "tnum";
+}
+
+/* --- Interactive Filter Pills --- */
+.refit-filter-bar {
+    spacing: 5px;
+    padding: 0;
+}
+
+.refit-filter-pill {
+    padding: 4px 9px;
+    border-radius: 99px;
+    font-size: 0.78em;
+    font-weight: 600;
+    background-color: rgba(128, 128, 128, 0.14);
+    transition-duration: 100ms;
+}
+
+.refit-filter-pill:hover,
+.refit-filter-pill:focus {
+    background-color: rgba(128, 128, 128, 0.24);
+}
+
+.refit-filter-pill-active {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+}
+
+.refit-filter-pill-active:hover,
+.refit-filter-pill-active:focus {
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+    opacity: 0.92;
+}
+
+/* --- Scrollable Package Card List --- */
+.refit-list-scroll {
+    max-height: 236px;
+}
+
+.refit-list-card {
+    border-radius: 12px;
+    background-color: rgba(128, 128, 128, 0.08);
+    border: 1px solid rgba(128, 128, 128, 0.14);
+    padding: 4px;
+    spacing: 2px;
+}
+
+.refit-pkg-row {
+    border-radius: 8px;
+    padding: 7px 8px;
+    spacing: 10px;
+    transition-duration: 100ms;
+}
+
+.refit-pkg-row:hover {
+    background-color: rgba(128, 128, 128, 0.12);
+}
+
+.refit-pkg-name {
+    font-size: 0.90em;
+    font-weight: 600;
+}
+
+.refit-pkg-sub {
+    font-size: 0.76em;
+    opacity: 0.62;
+}
+
+.refit-pkg-ver-box {
+    spacing: 2px;
+    padding-left: 6px;
+}
+
+.refit-pkg-ver-old {
+    font-size: 0.76em;
+    opacity: 0.55;
+    font-feature-settings: "tnum";
+}
+
+.refit-pkg-ver-new {
+    font-size: 0.78em;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.refit-pkg-tag-hw {
+    padding: 1px 6px;
+    border-radius: 6px;
+    font-size: 0.70em;
+    font-weight: 700;
+    background-color: rgba(229, 165, 10, 0.22);
+    color: #f6d32d;
+}
+
+/* --- Empty / Up-to-Date Card --- */
+.refit-empty-card {
+    border-radius: 12px;
+    padding: 16px 12px;
+    spacing: 6px;
+    background-color: rgba(128, 128, 128, 0.07);
+}
+
+.refit-empty-title {
+    font-weight: 700;
+    font-size: 0.94em;
+}
+
+.refit-empty-sub {
+    font-size: 0.80em;
+    opacity: 0.66;
+}
+
+/* --- 2-Tier Action Hierarchy --- */
+.refit-actions-stack {
+    spacing: 6px;
+}
+
+.refit-actions-secondary {
+    spacing: 6px;
+}
+
+.refit-btn-primary {
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 0.90em;
+    font-weight: 700;
+    background-color: -st-accent-color;
+    color: -st-accent-fg-color;
+    transition-duration: 120ms;
+}
+
+.refit-btn-primary:hover,
+.refit-btn-primary:focus {
+    opacity: 0.90;
+}
+
+.refit-btn-secondary {
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 0.84em;
+    font-weight: 600;
+    background-color: rgba(128, 128, 128, 0.14);
+    transition-duration: 120ms;
+}
+
+.refit-btn-secondary:hover,
+.refit-btn-secondary:focus {
+    background-color: rgba(128, 128, 128, 0.24);
+}
+
+.refit-btn-content {
+    spacing: 6px;
+}
+
+/* --- Subtle Footer --- */
+.refit-footer-row {
+    padding: 2px 2px 0 2px;
+    spacing: 8px;
+}
+
+.refit-footer-meta {
+    font-size: 0.76em;
+    opacity: 0.58;
+    font-feature-settings: "tnum";
+}
+
+.refit-footer-link {
+    padding: 3px 8px;
+    border-radius: 8px;
+    font-size: 0.78em;
+    font-weight: 600;
+    opacity: 0.78;
+    transition-duration: 100ms;
+}
+
+.refit-footer-link:hover,
+.refit-footer-link:focus {
+    opacity: 1.0;
+    background-color: rgba(128, 128, 128, 0.16);
+}
