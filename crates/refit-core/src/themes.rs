@@ -573,18 +573,17 @@ fn evaluate_theme_pack(
                         let encoded = encode_op_id(&op);
                         let id = format!("desktop-themes:{encoded}");
                         update_item_id = Some(id);
-                        candidates_out.push(RawCandidate {
-                            provider: "desktop-themes".into(),
-                            category: "application".into(),
-                            sub_group: Some("icon_theme".into()),
-                            raw_name: encoded,
-                            summary: format!("Hatter İkon Paketi ve {} renk varyantı (atomik SHA-256 kurulum)", variants.len().max(1)),
-                            current_version: cur_short.clone(),
-                            new_version: rem_short.clone().unwrap_or_default(),
-                            download_bytes: 0,
-                            selectable: true,
-                            advisories: Vec::new(),
-                        });
+                        candidates_out.push(RawCandidate::new(
+                            "desktop-themes",
+                            "application",
+                            Some("icon_theme".into()),
+                            encoded,
+                            format!("Hatter İkon Paketi ve {} renk varyantı (atomik SHA-256 kurulum)", variants.len().max(1)),
+                            cur_short.clone(),
+                            rem_short.clone().unwrap_or_default(),
+                            0,
+                            true,
+                        ));
                     }
                 }
 
@@ -691,18 +690,17 @@ fn evaluate_theme_pack(
                     };
                     let enc = encode_op_id(&op);
                     update_item_id = Some(format!("desktop-themes:{enc}"));
-                    candidates_out.push(RawCandidate {
-                        provider: "desktop-themes".into(),
-                        category: "application".into(),
-                        sub_group: Some("theme".into()),
-                        raw_name: enc,
-                        summary: format!("{role_label}: {name} (Git deposu güncellemesi)"),
-                        current_version: loc_s.clone(),
-                        new_version: rem_s.clone().unwrap_or_default(),
-                        download_bytes: 0,
-                        selectable: true,
-                        advisories: Vec::new(),
-                    });
+                    candidates_out.push(RawCandidate::new(
+                        "desktop-themes",
+                        "application",
+                        Some("theme".into()),
+                        enc,
+                        format!("{role_label}: {name} (Git deposu güncellemesi)"),
+                        loc_s.clone(),
+                        rem_s.clone().unwrap_or_default(),
+                        0,
+                        true,
+                    ));
                 }
                 return ActiveThemeStatus {
                     role: role.into(),
@@ -762,18 +760,17 @@ fn evaluate_theme_pack(
                             };
                             let enc = encode_op_id(&op);
                             update_item_id = Some(format!("desktop-themes:{enc}"));
-                            candidates_out.push(RawCandidate {
-                                provider: "desktop-themes".into(),
-                                category: "application".into(),
-                                sub_group: Some("theme".into()),
-                                raw_name: enc,
-                                summary: format!("{role_label}: {name} ({repo_url}{size_note})"),
-                                current_version: cur_ver.clone(),
-                                new_version: latest_tag.clone(),
-                                download_bytes: 0,
-                                selectable: true,
-                                advisories: Vec::new(),
-                            });
+                            candidates_out.push(RawCandidate::new(
+                                "desktop-themes",
+                                "application",
+                                Some("theme".into()),
+                                enc,
+                                format!("{role_label}: {name} ({repo_url}{size_note})"),
+                                cur_ver.clone(),
+                                latest_tag.clone(),
+                                0,
+                                true,
+                            ));
                         }
                     }
 
@@ -824,18 +821,17 @@ fn evaluate_theme_pack(
                         };
                         let enc = encode_op_id(&op);
                         update_item_id = Some(format!("desktop-themes:{enc}"));
-                        candidates_out.push(RawCandidate {
-                            provider: "desktop-themes".into(),
-                            category: "application".into(),
-                            sub_group: Some("icon_theme".into()),
-                            raw_name: enc,
-                            summary: format!("{role_label}: {name} ({repo_url})"),
-                            current_version: cur_ver.clone(),
-                            new_version: short_head.clone(),
-                            download_bytes: 0,
-                            selectable: true,
-                            advisories: Vec::new(),
-                        });
+                        candidates_out.push(RawCandidate::new(
+                            "desktop-themes",
+                            "application",
+                            Some("icon_theme".into()),
+                            enc,
+                            format!("{role_label}: {name} ({repo_url})"),
+                            cur_ver.clone(),
+                            short_head.clone(),
+                            0,
+                            true,
+                        ));
                     }
                 }
 

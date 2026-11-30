@@ -79,42 +79,204 @@ export function parseDnf5Json(stdout) {
     }
 }
 
-/** Parses `zypper --xmlout list-updates` XML tags without heavy XML DOM deps. */
+function extractXmlAttr(tag, key) {
+    const m = tag.match(new RegExp(`\\b${key}="([^"]*)"`));
+    return m ? m[1] : null;
+}
+
+/** Parses `zypper --xmlout list-updates` (`<update ...>`) AND `zypper --xmlout dup --dry-run` (`<solvable ...>`) regardless of attribute order. */
 export function parseZypperXml(stdout) {
     const items = [];
-    const regex = /<update\b[^>]*name="([^"]+)"[^>]*edition-old="([^"]*)"[^>]*edition="([^"]+)"/g;
-    let m;
-    while ((m = regex.exec(stdout ?? '')) !== null) {
+    const seen = new Set();
+    let inToUpgrade = false;
+
+    for (const rawLine of (stdout ?? '').split('\n')) {
+        const line = rawLine.trim();
+        if (line.includes('<to-upgrade>'))
+            inToUpgrade = true;
+        if (line.includes('</to-upgrade>'))
+            inToUpgrade = false;
+
+        const isUpdate = line.startsWith('<update ');
+        const isSolvable = line.startsWith('<solvable ')
+            && (inToUpgrade
+                || extractXmlAttr(line, 'edition-old') !== null
+                || extractXmlAttr(line, 'status') === 'upgraded')
+            && (extractXmlAttr(line, 'type') ?? 'package') === 'package';
+
+        if (!isUpdate && !isSolvable)
+            continue;
+
+        const name = extractXmlAttr(line, 'name');
+        const newVer = extractXmlAttr(line, 'edition');
+        if (!name || !newVer || seen.has(name))
+            continue;
+        seen.add(name);
+
         items.push({
-            id: `zypper:${m[1]}`,
+            id: `zypper:${name}`,
             provider: 'zypper',
             category: 'system',
-            rawName: m[1],
-            currentVersion: m[2],
-            newVersion: m[3],
+            rawName: name,
+            summary: extractXmlAttr(line, 'summary') ?? '',
+            currentVersion: extractXmlAttr(line, 'edition-old') ?? '',
+            newVersion: newVer,
             selectable: false,
         });
     }
     return items;
 }
 
-/** Parses `flatpak remote-ls --updates --columns=application,version,branch,installation`. */
-export function parseFlatpakUpdates(stdout) {
+/** Parses human-readable Flatpak sizes (`131.3\u00a0MB`, `15,7 MB`, `282.8 kB`, `1.2 GiB`) to bytes. */
+export function parseHumanSizeBytes(raw) {
+    const clean = String(raw ?? '').replace(/\u00a0/g, ' ').replace(',', '.').trim();
+    if (!clean)
+        return 0;
+    const m = clean.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)?/);
+    if (!m)
+        return 0;
+    const val = Number(m[1]);
+    if (!Number.isFinite(val) || val < 0)
+        return 0;
+    const unit = (m[2] ?? 'b').toLowerCase();
+    const mult = {
+        b: 1,
+        byte: 1,
+        bytes: 1,
+        kb: 1000,
+        kib: 1024,
+        mb: 1000 * 1000,
+        mib: 1024 * 1024,
+        gb: 1000 * 1000 * 1000,
+        gib: 1024 * 1024 * 1024,
+        tb: 1000 * 1000 * 1000 * 1000,
+        tib: 1024 * 1024 * 1024 * 1024,
+    }[unit] ?? 1;
+    return Math.round(val * mult);
+}
+
+function stripFlatpakRefKind(refStr) {
+    if (refStr.startsWith('app/'))
+        return refStr.slice(4);
+    if (refStr.startsWith('runtime/'))
+        return refStr.slice(8);
+    return refStr;
+}
+
+function normalizeFlatpakScope(raw) {
+    return String(raw ?? '').trim().toLowerCase().startsWith('user') ? 'user' : 'system';
+}
+
+/** Parses `flatpak list --columns=application:f,version:f,branch:f,active:f,installation:f,ref:f`. */
+export function parseFlatpakInstalled(stdout) {
+    const map = new Map();
+    for (const rawLine of (stdout ?? '').split('\n')) {
+        if (!rawLine.trim())
+            continue;
+        const cols = rawLine.split('\t');
+        if (cols.length < 5)
+            continue;
+        const appId = cols[0].trim();
+        const low = appId.toLowerCase();
+        if (!appId || low === 'application id' || low === 'application')
+            continue;
+        const version = cols[1].trim();
+        const branch = cols[2].trim();
+        const active = cols[3].trim();
+        const scope = normalizeFlatpakScope(cols[4]);
+        const shortRef = cols[5]?.trim() ? stripFlatpakRefKind(cols[5].trim()) : `${appId}/${branch}`;
+        map.set(`${scope}\0${shortRef}`, { version, active });
+        if (!map.has(`${scope}\0${appId}/${branch}`))
+            map.set(`${scope}\0${appId}/${branch}`, { version, active });
+    }
+    return map;
+}
+
+/**
+ * Parses `flatpak remote-ls --<scope> --updates --columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f`
+ * (and also stays compatible with legacy 4-column TSV test fixtures).
+ */
+export function parseFlatpakUpdates(stdout, scope = 'system', installedMap = null) {
+    const normScope = normalizeFlatpakScope(scope);
     const items = [];
     for (const rawLine of (stdout ?? '').split('\n')) {
-        const line = rawLine.trim();
-        if (!line)
+        if (!rawLine.trim())
             continue;
-        const [appId, version = '', branch = '', installation = 'system'] = line.split('\t');
-        if (!appId)
+        const cols = rawLine.split('\t');
+        const appId = (cols[0] ?? '').trim();
+        const low = appId.toLowerCase();
+        if (!appId || low === 'application id' || low === 'application')
             continue;
+
+        let displayName = '';
+        let remoteVer = '';
+        let branch = '';
+        let remoteCommit = '';
+        let fullRef = '';
+        let downloadBytes = 0;
+        let origin = '';
+        let rowScope = normScope;
+
+        if (cols.length >= 6) {
+            displayName = (cols[1] ?? '').trim();
+            remoteVer = (cols[2] ?? '').trim();
+            branch = (cols[3] ?? '').trim();
+            remoteCommit = (cols[4] ?? '').trim();
+            fullRef = (cols[5] ?? '').trim();
+            downloadBytes = parseHumanSizeBytes(cols[6] ?? '');
+            origin = (cols[7] ?? '').trim();
+        } else {
+            remoteVer = (cols[1] ?? '').trim();
+            branch = (cols[2] ?? '').trim();
+            rowScope = cols[3] ? normalizeFlatpakScope(cols[3]) : normScope;
+        }
+
+        const isRuntime = fullRef.startsWith('runtime/');
+        const shortRef = fullRef
+            ? stripFlatpakRefKind(fullRef)
+            : (branch ? `${appId}/${branch}` : appId);
+
+        const inst = installedMap?.get(`${rowScope}\0${shortRef}`)
+            ?? installedMap?.get(`${rowScope}\0${appId}/${branch}`)
+            ?? { version: '', active: '' };
+
+        const oldHash = inst.active.slice(0, 8);
+        const newHash = remoteCommit.slice(0, 8);
+
+        let currentVersion;
+        let newVersion;
+        if (remoteVer) {
+            if (inst.version && inst.version !== remoteVer) {
+                currentVersion = inst.version;
+                newVersion = remoteVer;
+            } else if (inst.version && inst.version === remoteVer && newHash && oldHash !== newHash) {
+                currentVersion = oldHash ? `${inst.version} (${oldHash})` : inst.version;
+                newVersion = `${remoteVer} (${newHash})`;
+            } else {
+                currentVersion = inst.version || branch || 'installed';
+                newVersion = remoteVer;
+            }
+        } else {
+            const base = branch || 'installed';
+            currentVersion = oldHash ? `${base} (${oldHash})` : base;
+            newVersion = newHash ? `${base} (${newHash})` : 'latest';
+        }
+
+        const summary = isRuntime
+            ? (origin ? `Flatpak runtime · ${origin} (${rowScope} · ${branch})` : `Flatpak runtime (${rowScope} · ${branch})`)
+            : (origin ? `Flatpak app · ${origin} (${rowScope})` : `Flatpak app (${rowScope})`);
+
         items.push({
-            id: `flatpak:${installation}:${appId}`,
+            id: `flatpak:${rowScope}:${shortRef}`,
             provider: 'flatpak',
             category: 'application',
+            subGroup: isRuntime ? 'flatpak-runtime' : rowScope,
             rawName: appId,
-            currentVersion: branch || 'installed',
-            newVersion: version || branch || 'latest',
+            appStreamName: displayName || null,
+            summary,
+            currentVersion,
+            newVersion,
+            downloadBytes,
             selectable: true,
         });
     }
@@ -377,19 +539,21 @@ export function parseApkUpdates(stdout) {
     return items;
 }
 
-/** Parses `dnf4 check-upgrade` plain tabular output. */
-export function parseDnf4CheckUpgrade(stdout) {
+/** Parses `dnf5 -q check-upgrade` and `dnf -q check-upgrade` tabular output across all architectures. */
+export function parseDnfCheckUpgrade(stdout, provider = 'dnf') {
     const items = [];
     for (const rawLine of (stdout ?? '').split('\n')) {
         const line = rawLine.trim();
-        if (!line || line.startsWith('Last metadata') || line.startsWith('Obsoleting'))
+        if (!line || line.startsWith('Last metadata') || line.startsWith('Updating and loading') || line.startsWith('Repositories loaded'))
             continue;
-        const m = line.match(/^([^\s.]+)\.(?:x86_64|aarch64|noarch|i686)\s+(\S+)\s+\S+$/);
+        if (line.startsWith('Obsoleting Packages') || line.startsWith('Security:'))
+            break;
+        const m = line.match(/^(\S+)\.(?:x86_64|aarch64|noarch|i686|armv7hl|ppc64le|s390x|riscv64|x86_64_v[234])\s+(\S+)\s+\S+/);
         if (!m)
             continue;
         items.push({
-            id: `dnf:${m[1]}`,
-            provider: 'dnf',
+            id: `${provider}:${m[1]}`,
+            provider,
             category: 'system',
             rawName: m[1],
             currentVersion: '',
@@ -398,6 +562,11 @@ export function parseDnf4CheckUpgrade(stdout) {
         });
     }
     return items;
+}
+
+/** Parses `dnf4 check-upgrade` plain tabular output. */
+export function parseDnf4CheckUpgrade(stdout) {
+    return parseDnfCheckUpgrade(stdout, 'dnf');
 }
 
 /** Parses `mise outdated --json`. */
@@ -534,12 +703,16 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
             detectedProviders.push('pacman');
             tasks.push(async () => {
                 const res = await runCommand(['pacman', '-Qu'], { cancellable, timeoutMs: 25000 });
+                if (res.status !== 0 && !(res.status === 1 && !res.stderr.trim()))
+                    throw new Error(`pacman: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parsePacmanLike(res.stdout, 'pacman');
             });
         } else if (has('rpm-ostree')) {
             detectedProviders.push('rpm-ostree');
             tasks.push(async () => {
                 const res = await runCommand(['rpm-ostree', 'upgrade', '--check'], { cancellable, timeoutMs: 45000 });
+                if (res.status !== 0 && res.status !== 77)
+                    throw new Error(`rpm-ostree: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return res.stdout.includes('AvailableUpdate') ? [{
                     id: 'rpm-ostree:system-image',
                     provider: 'rpm-ostree',
@@ -555,10 +728,10 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
         } else if (has('dnf5')) {
             detectedProviders.push('dnf5');
             tasks.push(async () => {
-                const res = await runCommand(['dnf5', 'check-upgrade', '--json'], { cancellable, timeoutMs: 45000 });
+                const res = await runCommand(['dnf5', '-q', 'check-upgrade'], { cancellable, timeoutMs: 45000 });
                 if (res.status !== 0 && res.status !== 100)
                     throw new Error(`dnf5: ${res.stderr.trim() || `exit ${res.status}`}`);
-                return parseDnf5Json(res.stdout);
+                return parseDnfCheckUpgrade(res.stdout, 'dnf5');
             });
         } else if (has('dnf')) {
             detectedProviders.push('dnf');
@@ -566,12 +739,14 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
                 const res = await runCommand(['dnf', '-q', 'check-upgrade'], { cancellable, timeoutMs: 45000 });
                 if (res.status !== 0 && res.status !== 100)
                     throw new Error(`dnf: ${res.stderr.trim() || `exit ${res.status}`}`);
-                return parseDnf4CheckUpgrade(res.stdout);
+                return parseDnfCheckUpgrade(res.stdout, 'dnf');
             });
         } else if (has('apt')) {
             detectedProviders.push('apt');
             tasks.push(async () => {
                 const res = await runCommand(['apt', 'list', '--upgradable'], { cancellable, timeoutMs: 30000 });
+                if (res.status !== 0)
+                    throw new Error(`apt: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseAptUpgradable(res.stdout);
             });
         } else if (has('zypper')) {
@@ -581,18 +756,24 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
                     ? ['zypper', '--non-interactive', '--xmlout', 'dup', '--dry-run']
                     : ['zypper', '--non-interactive', '--xmlout', 'list-updates'];
                 const res = await runCommand(args, { cancellable, timeoutMs: 45000 });
+                if (res.status !== 0 && res.status !== 100)
+                    throw new Error(`zypper: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseZypperXml(res.stdout);
             });
         } else if (has('xbps-install')) {
             detectedProviders.push('xbps');
             tasks.push(async () => {
                 const res = await runCommand(['xbps-install', '-Mun'], { cancellable, timeoutMs: 30000 });
+                if (res.status !== 0)
+                    throw new Error(`xbps: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseXbpsUpdates(res.stdout);
             });
         } else if (has('apk')) {
             detectedProviders.push('apk');
             tasks.push(async () => {
                 const res = await runCommand(['apk', 'list', '-u'], { cancellable, timeoutMs: 25000 });
+                if (res.status !== 0)
+                    throw new Error(`apk: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseApkUpdates(res.stdout);
             });
         }
@@ -605,6 +786,8 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
             detectedProviders.push(aurHelper);
             tasks.push(async () => {
                 const res = await runCommand([aurHelper, '-Qua'], { cancellable, timeoutMs: 30000 });
+                if (res.status !== 0 && !(res.status === 1 && !res.stderr.trim()))
+                    throw new Error(`${aurHelper}: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parsePacmanLike(res.stdout, aurHelper);
             });
         }
@@ -616,15 +799,53 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
         tasks.push(() => queryFwupd());
     }
 
-    // 4. Flatpak
+    // 4. Flatpak (both `--system` and `--user` scopes + `flatpak list` cross-reference)
     if (settings.get_boolean('enable-flatpak') && has('flatpak')) {
         detectedProviders.push('flatpak');
         tasks.push(async () => {
-            const res = await runCommand(
-                ['flatpak', 'remote-ls', '--updates', '--columns=application,version,branch,installation'],
-                { cancellable, timeoutMs: 30000 }
-            );
-            return parseFlatpakUpdates(res.stdout);
+            let installedMap = new Map();
+            try {
+                const listRes = await runCommand(
+                    ['flatpak', 'list', '--columns=application:f,version:f,branch:f,active:f,installation:f,ref:f'],
+                    { cancellable, timeoutMs: 15000 }
+                );
+                if (listRes.ok)
+                    installedMap = parseFlatpakInstalled(listRes.stdout);
+            } catch {
+                // Best-effort installed version map
+            }
+
+            const combined = [];
+            const seenIds = new Set();
+            const hardErrors = [];
+            const isBenign = err => /no remote refs|no remotes|no remote configured|not configured/i.test(err);
+
+            for (const [scope, scopeFlag] of [['system', '--system'], ['user', '--user']]) {
+                const res = await runCommand(
+                    [
+                        'flatpak',
+                        'remote-ls',
+                        scopeFlag,
+                        '--updates',
+                        '--columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f',
+                    ],
+                    { cancellable, timeoutMs: 30000 }
+                );
+                if (res.ok) {
+                    for (const item of parseFlatpakUpdates(res.stdout, scope, installedMap)) {
+                        if (!seenIds.has(item.id)) {
+                            seenIds.add(item.id);
+                            combined.push(item);
+                        }
+                    }
+                } else if (!isBenign(res.stderr)) {
+                    hardErrors.push(`flatpak(${scope}): ${res.stderr.trim() || `exit ${res.status}`}`);
+                }
+            }
+
+            if (combined.length === 0 && hardErrors.length > 0)
+                throw new Error(hardErrors.join('; '));
+            return combined;
         });
     }
 
@@ -640,6 +861,8 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
             detectedProviders.push('rustup');
             tasks.push(async () => {
                 const res = await runCommand(['rustup', 'check'], { cancellable, timeoutMs: 25000 });
+                if (!res.ok)
+                    throw new Error(`rustup: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseRustupCheck(res.stdout);
             });
         }
@@ -647,13 +870,17 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
             detectedProviders.push('brew');
             tasks.push(async () => {
                 const res = await runCommand(['brew', 'outdated', '--json=v2'], { cancellable, timeoutMs: 30000 });
+                if (!res.ok)
+                    throw new Error(`brew: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseBrewOutdatedJson(res.stdout);
             });
         }
         if (has('npm')) {
             detectedProviders.push('npm');
             tasks.push(async () => {
-                const res = await runCommand(['npm', '-g', 'outdated', '--json'], { cancellable, timeoutMs: 25000 });
+                const res = await runCommand(['npm', '-g', 'outdated', '--json', '--long'], { cancellable, timeoutMs: 25000 });
+                if (res.status !== 0 && res.status !== 1)
+                    throw new Error(`npm: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseNodeOutdatedJson(res.stdout, 'npm');
             });
         }
@@ -661,6 +888,8 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
             detectedProviders.push('pnpm');
             tasks.push(async () => {
                 const res = await runCommand(['pnpm', '-g', 'outdated', '--json'], { cancellable, timeoutMs: 25000 });
+                if (res.status !== 0 && res.status !== 1)
+                    throw new Error(`pnpm: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseNodeOutdatedJson(res.stdout, 'pnpm');
             });
         }
@@ -668,6 +897,8 @@ export async function scanStandalone(settings, metadataResolver, cancellable) {
             detectedProviders.push('mise');
             tasks.push(async () => {
                 const res = await runCommand(['mise', 'outdated', '--json'], { cancellable, timeoutMs: 25000 });
+                if (!res.ok)
+                    throw new Error(`mise: ${res.stderr.trim() || `exit ${res.status}`}`);
                 return parseMiseOutdatedJson(res.stdout);
             });
         }

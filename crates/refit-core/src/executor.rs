@@ -254,20 +254,71 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
         }
     }
 
-    // 3. Flatpak (built-in Polkit for system remote, passwordless for user remote)
-    if has_provider("flatpak") {
+    // 3. Flatpak (built-in Polkit for `--system`, passwordless for `--user`, respects exact selected refs)
+    let flatpak_items: Vec<&&UpdateItem> = active.iter().filter(|i| i.provider == "flatpak").collect();
+    if !flatpak_items.is_empty() {
         if let Some(bin) = find_user_tool("flatpak") {
-            steps.push(PlannedStep {
-                provider: "flatpak".into(),
-                label: "Flatpak uygulamaları".into(),
-                argv: vec![
+            let mut system_refs = Vec::new();
+            let mut user_refs = Vec::new();
+            let mut generic_fallback = false;
+            for item in &flatpak_items {
+                if let Some(rest) = item.id.strip_prefix("flatpak:system:") {
+                    if !rest.is_empty() {
+                        system_refs.push(rest.to_string());
+                    }
+                } else if let Some(rest) = item.id.strip_prefix("flatpak:user:") {
+                    if !rest.is_empty() {
+                        user_refs.push(rest.to_string());
+                    }
+                } else {
+                    generic_fallback = true;
+                }
+            }
+            if !system_refs.is_empty() {
+                let mut argv = vec![
                     bin.display().to_string(),
                     "update".into(),
+                    "--system".into(),
                     "-y".into(),
                     "--noninteractive".into(),
-                ],
-                needs_root: false,
-            });
+                ];
+                argv.extend(system_refs.clone());
+                steps.push(PlannedStep {
+                    provider: "flatpak".into(),
+                    label: format!("Flatpak sistem paketleri ({})", system_refs.len()),
+                    argv,
+                    needs_root: false,
+                });
+            }
+            if !user_refs.is_empty() {
+                let mut argv = vec![
+                    bin.display().to_string(),
+                    "update".into(),
+                    "--user".into(),
+                    "-y".into(),
+                    "--noninteractive".into(),
+                ];
+                argv.extend(user_refs.clone());
+                steps.push(PlannedStep {
+                    provider: "flatpak".into(),
+                    label: format!("Flatpak kullanıcı paketleri ({})", user_refs.len()),
+                    argv,
+                    needs_root: false,
+                });
+            }
+            if generic_fallback || (system_refs.is_empty() && user_refs.is_empty()) {
+                steps.push(PlannedStep {
+                    provider: "flatpak".into(),
+                    label: "Flatpak uygulamaları".into(),
+                    argv: vec![
+                        bin.display().to_string(),
+                        "update".into(),
+                        "-y".into(),
+                        "--noninteractive".into(),
+                    ],
+                    needs_root: false,
+                });
+            }
         }
     }
 

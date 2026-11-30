@@ -8,8 +8,11 @@ import {
     parsePacmanLike,
     parseAptUpgradable,
     parseDnf5Json,
+    parseDnfCheckUpgrade,
     parseZypperXml,
+    parseFlatpakInstalled,
     parseFlatpakUpdates,
+    parseHumanSizeBytes,
     parseSnapdJson,
     parseNodeOutdatedJson,
     parseBrewOutdatedJson,
@@ -104,8 +107,38 @@ assertEq(evaluateBootGate({ ...calmEnv, load1m: 7.5 }, strictPolicy).reason, 'hi
 assertEq(parsePacmanLike('linux-cachyos 6.18.2-1 -> 6.18.4-1\nmesa 26.2.1-1 -> 26.2.2-1\n').length, 2, 'pacman parser');
 assertEq(parseAptUpgradable('Listing...\nfirefox/noble-updates 145.0-1 amd64 [upgradable from: 144.0-1]\n')[0].rawName, 'firefox', 'apt parser');
 assertEq(parseDnf5Json('[{"name":"kernel-core","installed_version":"6.18.1","evr":"6.18.4"}]')[0].newVersion, '6.18.4', 'dnf5 parser');
-assertEq(parseZypperXml('<update name="Mesa" edition-old="26.1" edition="26.2"/>')[0].rawName, 'Mesa', 'zypper xml parser');
-assertEq(parseFlatpakUpdates('org.mozilla.firefox\t145.0\tstable\tsystem\n')[0].rawName, 'org.mozilla.firefox', 'flatpak parser');
+assertEq(parseZypperXml('<update edition="26.2" name="Mesa" edition-old="26.1"/>')[0].rawName, 'Mesa', 'zypper xml attr-order independent');
+assertEq(
+    parseZypperXml('<to-upgrade>\n<solvable type="package" edition="6.18.4" name="kernel-default" edition-old="6.18.2"/>\n</to-upgrade>')[0].rawName,
+    'kernel-default',
+    'zypper tumbleweed dup solvable parser'
+);
+assertEq(parseHumanSizeBytes('131.3\u00a0MB'), 131300000, 'flatpak nbsp size parser');
+assertEq(parseHumanSizeBytes('15,7 MB'), 15700000, 'flatpak comma size parser');
+const fpInstalled = parseFlatpakInstalled(
+    'dev.vencord.Vesktop\t1.7.0\tstable\t0affde7d8f2b\tsystem\tdev.vencord.Vesktop/x86_64/stable\n'
+    + 'moe.kopuz.kopuz\t1.0.1\tstable\t83ade9071e80\tsystem\tmoe.kopuz.kopuz/x86_64/stable\n'
+);
+const fpParsed = parseFlatpakUpdates(
+    'dev.vencord.Vesktop\tVesktop\t1.7.2\tstable\t4deb8aaa0873\tapp/dev.vencord.Vesktop/x86_64/stable\t131.3\u00a0MB\tflathub\n'
+    + 'moe.kopuz.kopuz\tKopuz\t1.0.1\tstable\t01f356be17ab\tapp/moe.kopuz.kopuz/x86_64/stable\t74.9\u00a0MB\tflathub\n'
+    + 'org.freedesktop.Platform.GL.default\tMesa\t26.2.8\t26.08\t90422795ed84\truntime/org.freedesktop.Platform.GL.default/x86_64/26.08\t150.5\u00a0MB\tflathub\n'
+    + 'org.freedesktop.Platform.GL.default\tMesa (Extra)\t26.2.8\t26.08-extra\tb813cff50f1c\truntime/org.freedesktop.Platform.GL.default/x86_64/26.08-extra\t150.6\u00a0MB\tflathub\n',
+    'system',
+    fpInstalled
+);
+assertEq(fpParsed.length, 4, 'flatpak 8-column multi-branch parser');
+assertEq(fpParsed[0].currentVersion, '1.7.0', 'flatpak installed version cross-ref');
+assertEq(fpParsed[0].appStreamName, 'Vesktop', 'flatpak appstream name');
+assertEq(fpParsed[0].downloadBytes, 131300000, 'flatpak download bytes');
+assertEq(fpParsed[1].newVersion, '1.0.1 (01f356be)', 'flatpak commit-only rebuild diff');
+assertEq(fpParsed[2].id !== fpParsed[3].id, true, 'flatpak multi-branch unique ids');
+assertEq(parseFlatpakUpdates('org.mozilla.firefox\t145.0\tstable\tsystem\n')[0].rawName, 'org.mozilla.firefox', 'flatpak legacy 4-col parser');
+assertEq(
+    parseDnfCheckUpgrade('python3.12.x86_64 3.12.8-1.fc42 updates\nObsoleting Packages\nold.x86_64 1.0 updates\n', 'dnf5').length,
+    1,
+    'dnf5 dotted pkg & obsoleting cutoff'
+);
 assertEq(parseSnapdJson('{"result":[{"name":"code","version":"1.99","download-size":90000}]}')[0].downloadBytes, 90000, 'snapd json parser');
 assertEq(parseNodeOutdatedJson('{"typescript":{"current":"5.7.0","latest":"5.8.0"}}', 'npm')[0].rawName, 'typescript', 'npm parser');
 assertEq(parseNodeOutdatedJson('{"error":{"code":"ENOTFOUND","summary":"network down"}}', 'npm').length, 0, 'npm error json ignored');

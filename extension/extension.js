@@ -207,6 +207,7 @@ export default class RefitExtension extends Extension {
             if (!this._state || !snap)
                 return;
             this._state.items = snap.items ?? [];
+            this._state.errors = snap.errors ?? [];
             this._state.hasCheckedOnce = true;
             this._state.rebootRequired = Boolean(snap.reboot_required) || checkRebootRequired();
             this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');

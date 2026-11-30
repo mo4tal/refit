@@ -147,12 +147,138 @@ pub struct RawCandidate {
     pub category: String,
     pub sub_group: Option<String>,
     pub raw_name: String,
+    pub unique_id: Option<String>,
+    pub preferred_name: Option<String>,
     pub summary: String,
     pub current_version: String,
     pub new_version: String,
     pub download_bytes: u64,
     pub selectable: bool,
     pub advisories: Vec<String>,
+}
+
+impl RawCandidate {
+    pub(crate) fn new(
+        provider: impl Into<String>,
+        category: impl Into<String>,
+        sub_group: Option<String>,
+        raw_name: impl Into<String>,
+        summary: impl Into<String>,
+        current_version: impl Into<String>,
+        new_version: impl Into<String>,
+        download_bytes: u64,
+        selectable: bool,
+    ) -> Self {
+        Self {
+            provider: provider.into(),
+            category: category.into(),
+            sub_group,
+            raw_name: raw_name.into(),
+            unique_id: None,
+            preferred_name: None,
+            summary: summary.into(),
+            current_version: current_version.into(),
+            new_version: new_version.into(),
+            download_bytes,
+            selectable,
+            advisories: Vec::new(),
+        }
+    }
+}
+
+fn format_cmd_error(provider: &str, out: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() {
+        stderr.lines().next().unwrap_or("").trim().to_string()
+    } else if !stdout.is_empty() {
+        stdout.lines().next().unwrap_or("").trim().to_string()
+    } else {
+        format!("exit {}", out.status.code().unwrap_or(-1))
+    };
+    format!("{provider}: {detail}")
+}
+
+/// Parses human-readable sizes emitted by `flatpak remote-ls` (e.g. `131.3\u{00a0}MB`, `15,7 MB`, `282.8 kB`, `1.2 GiB`).
+pub fn parse_human_size_bytes(raw: &str) -> u64 {
+    let normalized = raw.replace('\u{00a0}', " ").replace(',', ".");
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let Some(num_str) = parts.next() else {
+        return 0;
+    };
+    let Ok(val) = num_str.parse::<f64>() else {
+        return 0;
+    };
+    if !val.is_finite() || val < 0.0 {
+        return 0;
+    }
+    let unit = parts.next().unwrap_or("B").to_ascii_lowercase();
+    let mult: f64 = match unit.as_str() {
+        "b" | "byte" | "bytes" => 1.0,
+        "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        "tb" => 1_000_000_000_000.0,
+        "tib" => 1_099_511_627_776.0,
+        _ => 1.0,
+    };
+    (val * mult).round() as u64
+}
+
+fn strip_flatpak_ref_kind(ref_str: &str) -> &str {
+    ref_str
+        .strip_prefix("app/")
+        .or_else(|| ref_str.strip_prefix("runtime/"))
+        .unwrap_or(ref_str)
+}
+
+fn normalize_flatpak_scope(raw: &str) -> &'static str {
+    if raw.trim().to_ascii_lowercase().starts_with("user") {
+        "user"
+    } else {
+        "system"
+    }
+}
+
+/// Parses `flatpak list --columns=application:f,version:f,branch:f,active:f,installation:f,ref:f`.
+/// Returns `(scope, short_ref) -> (installed_version, active_commit)`.
+pub fn parse_flatpak_installed(stdout: &str) -> HashMap<(String, String), (String, String)> {
+    let mut map = HashMap::new();
+    for line in stdout.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let app_id = cols[0].trim();
+        if app_id.is_empty()
+            || app_id.eq_ignore_ascii_case("application id")
+            || app_id.eq_ignore_ascii_case("application")
+        {
+            continue;
+        }
+        let version = cols[1].trim().to_string();
+        let branch = cols[2].trim();
+        let active = cols[3].trim().to_string();
+        let scope = normalize_flatpak_scope(cols[4]).to_string();
+        let short_ref = cols
+            .get(5)
+            .map(|r| strip_flatpak_ref_kind(r.trim()))
+            .filter(|r| !r.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("{app_id}/{branch}"));
+        map.insert((scope.clone(), short_ref), (version.clone(), active.clone()));
+        // Also store fallback key `(scope, app_id/branch)` in case arch differs or ref omitted
+        map.entry((scope, format!("{app_id}/{branch}")))
+            .or_insert((version, active));
+    }
+    map
 }
 
 // ---------------------------------------------------------------------------
@@ -164,18 +290,17 @@ pub fn parse_pacman_like(stdout: &str, provider: &str) -> Vec<RawCandidate> {
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 4 && parts[2] == "->" {
-            out.push(RawCandidate {
-                provider: provider.to_string(),
-                category: "system".to_string(),
-                sub_group: None,
-                raw_name: parts[0].to_string(),
-                summary: String::new(),
-                current_version: parts[1].to_string(),
-                new_version: parts[3].to_string(),
-                download_bytes: 0,
-                selectable: provider != "pacman",
-                advisories: Vec::new(),
-            });
+            out.push(RawCandidate::new(
+                provider,
+                "system",
+                None,
+                parts[0],
+                "",
+                parts[1],
+                parts[3],
+                0,
+                provider != "pacman",
+            ));
         }
     }
     out
@@ -206,66 +331,106 @@ pub fn parse_apt_upgradable(stdout: &str) -> Vec<RawCandidate> {
         if cur_ver.is_empty() {
             continue;
         }
-        out.push(RawCandidate {
-            provider: "apt".into(),
-            category: "system".into(),
-            sub_group: None,
-            raw_name: pkg.to_string(),
-            summary: String::new(),
-            current_version: cur_ver.to_string(),
-            new_version: new_ver.to_string(),
-            download_bytes: 0,
-            selectable: true,
-            advisories: Vec::new(),
-        });
+        out.push(RawCandidate::new(
+            "apt",
+            "system",
+            None,
+            pkg,
+            "",
+            cur_ver,
+            new_ver,
+            0,
+            true,
+        ));
     }
     out
 }
 
-pub fn parse_dnf4_check_upgrade(stdout: &str) -> Vec<RawCandidate> {
+/// Parses tabular `dnf5 -q check-upgrade` and `dnf -q check-upgrade` output across all Linux architectures.
+pub fn parse_dnf_check_upgrade(stdout: &str, provider: &str) -> Vec<RawCandidate> {
     let mut out = Vec::new();
     for raw in stdout.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with("Last metadata") || line.starts_with("Obsoleting") {
+        if line.is_empty()
+            || line.starts_with("Last metadata")
+            || line.starts_with("Updating and loading")
+            || line.starts_with("Repositories loaded")
+        {
             continue;
         }
+        if line.starts_with("Obsoleting Packages") || line.starts_with("Security:") {
+            break;
+        }
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() != 3 {
+        if cols.len() < 3 {
             continue;
         }
         let Some((pkg, arch)) = cols[0].rsplit_once('.') else {
             continue;
         };
-        if !matches!(arch, "x86_64" | "aarch64" | "noarch" | "i686") {
+        if !matches!(
+            arch,
+            "x86_64"
+                | "aarch64"
+                | "noarch"
+                | "i686"
+                | "armv7hl"
+                | "ppc64le"
+                | "s390x"
+                | "riscv64"
+                | "x86_64_v2"
+                | "x86_64_v3"
+                | "x86_64_v4"
+        ) {
             continue;
         }
-        out.push(RawCandidate {
-            provider: "dnf".into(),
-            category: "system".into(),
-            sub_group: None,
-            raw_name: pkg.to_string(),
-            summary: String::new(),
-            current_version: String::new(),
-            new_version: cols[1].to_string(),
-            download_bytes: 0,
-            selectable: true,
-            advisories: Vec::new(),
-        });
+        out.push(RawCandidate::new(
+            provider,
+            "system",
+            None,
+            pkg,
+            "",
+            "",
+            cols[1],
+            0,
+            true,
+        ));
     }
     out
 }
 
+pub fn parse_dnf4_check_upgrade(stdout: &str) -> Vec<RawCandidate> {
+    parse_dnf_check_upgrade(stdout, "dnf")
+}
+
+/// Parses BOTH `zypper --xmlout list-updates` (`<update ...>`) AND
+/// `zypper --xmlout dup --dry-run` (`<to-upgrade><solvable .../>`) regardless of XML attribute order.
 pub fn parse_zypper_xml(stdout: &str) -> Vec<RawCandidate> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     let extract_attr = |tag: &str, key: &str| -> Option<String> {
         let needle = format!("{key}=\"");
         let start = tag.find(&needle)? + needle.len();
         let end = tag[start..].find('"')? + start;
         Some(tag[start..end].to_string())
     };
+    let mut in_to_upgrade = false;
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if !trimmed.starts_with("<update ") {
+        if trimmed.contains("<to-upgrade>") {
+            in_to_upgrade = true;
+        }
+        if trimmed.contains("</to-upgrade>") {
+            in_to_upgrade = false;
+        }
+        let is_update_tag = trimmed.starts_with("<update ");
+        let is_upgrade_solvable = trimmed.starts_with("<solvable ")
+            && (in_to_upgrade
+                || extract_attr(trimmed, "edition-old").is_some()
+                || extract_attr(trimmed, "status").as_deref() == Some("upgraded"))
+            && extract_attr(trimmed, "type").as_deref().unwrap_or("package") == "package";
+
+        if !is_update_tag && !is_upgrade_solvable {
             continue;
         }
         let Some(name) = extract_attr(trimmed, "name") else {
@@ -275,18 +440,69 @@ pub fn parse_zypper_xml(stdout: &str) -> Vec<RawCandidate> {
             continue;
         };
         let cur_ver = extract_attr(trimmed, "edition-old").unwrap_or_default();
-        out.push(RawCandidate {
-            provider: "zypper".into(),
-            category: "system".into(),
-            sub_group: None,
-            raw_name: name,
-            summary: extract_attr(trimmed, "summary").unwrap_or_default(),
-            current_version: cur_ver,
-            new_version: new_ver,
-            download_bytes: 0,
-            selectable: false,
-            advisories: Vec::new(),
-        });
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        out.push(RawCandidate::new(
+            "zypper",
+            "system",
+            None,
+            name,
+            extract_attr(trimmed, "summary").unwrap_or_default(),
+            cur_ver,
+            new_ver,
+            0,
+            false,
+        ));
+    }
+    out
+}
+
+/// Parses `emerge -puDN --color=n @world` read-only pretend output for Gentoo Linux.
+pub fn parse_emerge_pretend(stdout: &str) -> Vec<RawCandidate> {
+    let mut out = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if !line.starts_with("[ebuild") && !line.starts_with("[binary") {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once(']') else {
+            continue;
+        };
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        let Some(atom_ver) = tokens.first() else {
+            continue;
+        };
+        // e.g. `sys-apps/systemd-257.2:0/2` -> strip `:slot` and `::repo`
+        let clean = atom_ver.split(':').next().unwrap_or(atom_ver);
+        let bytes = clean.as_bytes();
+        let mut split_idx = None;
+        for i in 1..bytes.len().saturating_sub(1) {
+            if bytes[i] == b'-' && bytes[i + 1].is_ascii_digit() {
+                split_idx = Some(i);
+            }
+        }
+        let Some(idx) = split_idx else {
+            continue;
+        };
+        let pkg = &clean[..idx];
+        let new_ver = &clean[idx + 1..];
+        let old_ver = rest
+            .split_once('[')
+            .and_then(|(_, r)| r.split_once(']'))
+            .map(|(v, _)| v.split(':').next().unwrap_or(v).trim())
+            .unwrap_or("");
+        out.push(RawCandidate::new(
+            "emerge",
+            "system",
+            None,
+            pkg,
+            "Gentoo Portage paketi",
+            old_ver,
+            new_ver,
+            0,
+            false,
+        ));
     }
     out
 }
@@ -297,18 +513,17 @@ pub fn parse_xbps_updates(stdout: &str) -> Vec<RawCandidate> {
         let cols: Vec<&str> = raw.split_whitespace().collect();
         if cols.len() >= 2 && cols[1] == "update" {
             if let Some((pkg, ver)) = cols[0].rsplit_once('-') {
-                out.push(RawCandidate {
-                    provider: "xbps".into(),
-                    category: "system".into(),
-                    sub_group: None,
-                    raw_name: pkg.to_string(),
-                    summary: String::new(),
-                    current_version: String::new(),
-                    new_version: ver.to_string(),
-                    download_bytes: 0,
-                    selectable: false,
-                    advisories: Vec::new(),
-                });
+                out.push(RawCandidate::new(
+                    "xbps",
+                    "system",
+                    None,
+                    pkg,
+                    "",
+                    "",
+                    ver,
+                    0,
+                    false,
+                ));
             }
         }
     }
@@ -333,44 +548,223 @@ pub fn parse_apk_updates(stdout: &str) -> Vec<RawCandidate> {
             None
         };
         if let (Some((name, new_v)), Some((_, old_v))) = (split_apk_pkg(first_tok), split_apk_pkg(old_tok)) {
-            out.push(RawCandidate {
-                provider: "apk".into(),
-                category: "system".into(),
-                sub_group: None,
-                raw_name: name,
-                summary: String::new(),
-                current_version: old_v,
-                new_version: new_v,
-                download_bytes: 0,
-                selectable: false,
-                advisories: Vec::new(),
-            });
+            out.push(RawCandidate::new(
+                "apk",
+                "system",
+                None,
+                name,
+                "",
+                old_v,
+                new_v,
+                0,
+                false,
+            ));
         }
     }
     out
 }
 
-pub fn parse_flatpak_updates(stdout: &str) -> Vec<RawCandidate> {
+/// Parses `flatpak remote-ls --<scope> --updates --columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f`
+/// cross-referenced with `parse_flatpak_installed(...)` for true current->new version & commit diffs and download sizes.
+pub fn parse_flatpak_remote_updates(
+    stdout: &str,
+    scope: &str,
+    installed: &HashMap<(String, String), (String, String)>,
+) -> Vec<RawCandidate> {
+    let norm_scope = normalize_flatpak_scope(scope);
     let mut out = Vec::new();
     for line in stdout.lines() {
-        let cols: Vec<&str> = line.split('\t').collect();
-        if cols.is_empty() || cols[0].trim().is_empty() {
+        if line.trim().is_empty() {
             continue;
         }
-        out.push(RawCandidate {
-            provider: "flatpak".to_string(),
-            category: "application".to_string(),
-            sub_group: None,
-            raw_name: cols[0].trim().to_string(),
-            summary: String::new(),
-            current_version: cols.get(2).copied().unwrap_or("installed").to_string(),
-            new_version: cols.get(1).copied().unwrap_or("latest").to_string(),
-            download_bytes: 0,
-            selectable: true,
-            advisories: Vec::new(),
-        });
+        let cols: Vec<&str> = line.split('\t').collect();
+        let app_id = cols.first().copied().unwrap_or("").trim();
+        if app_id.is_empty()
+            || app_id.eq_ignore_ascii_case("application id")
+            || app_id.eq_ignore_ascii_case("application")
+        {
+            continue;
+        }
+
+        // Support both 8-column `remote-ls` format and legacy 4-column test format
+        let (display_name, remote_ver, branch, remote_commit, full_ref, dl_bytes, origin) = if cols.len() >= 6 {
+            (
+                cols.get(1).copied().unwrap_or("").trim(),
+                cols.get(2).copied().unwrap_or("").trim(),
+                cols.get(3).copied().unwrap_or("").trim(),
+                cols.get(4).copied().unwrap_or("").trim(),
+                cols.get(5).copied().unwrap_or("").trim(),
+                parse_human_size_bytes(cols.get(6).copied().unwrap_or("")),
+                cols.get(7).copied().unwrap_or("").trim(),
+            )
+        } else {
+            (
+                "",
+                cols.get(1).copied().unwrap_or("").trim(),
+                cols.get(2).copied().unwrap_or("").trim(),
+                "",
+                "",
+                0,
+                "",
+            )
+        };
+
+        let is_runtime = full_ref.starts_with("runtime/");
+        let short_ref = if !full_ref.is_empty() {
+            strip_flatpak_ref_kind(full_ref).to_string()
+        } else if !branch.is_empty() {
+            format!("{app_id}/{branch}")
+        } else {
+            app_id.to_string()
+        };
+
+        let (inst_ver, inst_commit) = installed
+            .get(&(norm_scope.to_string(), short_ref.clone()))
+            .or_else(|| installed.get(&(norm_scope.to_string(), format!("{app_id}/{branch}"))))
+            .cloned()
+            .unwrap_or_default();
+
+        let old_hash = &inst_commit[..inst_commit.len().min(8)];
+        let new_hash = &remote_commit[..remote_commit.len().min(8)];
+
+        let (current_version, new_version) = if !remote_ver.is_empty() {
+            if !inst_ver.is_empty() && inst_ver != remote_ver {
+                (inst_ver, remote_ver.to_string())
+            } else if !inst_ver.is_empty() && inst_ver == remote_ver && !new_hash.is_empty() && old_hash != new_hash {
+                let old_lbl = if !old_hash.is_empty() {
+                    format!("{inst_ver} ({old_hash})")
+                } else {
+                    inst_ver
+                };
+                (old_lbl, format!("{remote_ver} ({new_hash})"))
+            } else {
+                let fallback_cur = if !inst_ver.is_empty() {
+                    inst_ver
+                } else if !branch.is_empty() {
+                    branch.to_string()
+                } else {
+                    "installed".to_string()
+                };
+                (fallback_cur, remote_ver.to_string())
+            }
+        } else {
+            let base = if !branch.is_empty() { branch } else { "installed" };
+            let cur_lbl = if !old_hash.is_empty() {
+                format!("{base} ({old_hash})")
+            } else {
+                base.to_string()
+            };
+            let new_lbl = if !new_hash.is_empty() {
+                format!("{base} ({new_hash})")
+            } else {
+                "latest".to_string()
+            };
+            (cur_lbl, new_lbl)
+        };
+
+        let summary = if is_runtime {
+            if !origin.is_empty() {
+                format!("Flatpak çalışma zamanı · {origin} ({norm_scope} · {branch})")
+            } else {
+                format!("Flatpak çalışma zamanı ({norm_scope} · {branch})")
+            }
+        } else if !origin.is_empty() {
+            format!("Flatpak uygulaması · {origin} ({norm_scope})")
+        } else {
+            format!("Flatpak uygulaması ({norm_scope})")
+        };
+
+        let mut cand = RawCandidate::new(
+            "flatpak",
+            "application",
+            Some(if is_runtime { "flatpak-runtime" } else { norm_scope }.to_string()),
+            app_id,
+            summary,
+            current_version,
+            new_version,
+            dl_bytes,
+            true,
+        );
+        cand.unique_id = Some(format!("flatpak:{norm_scope}:{short_ref}"));
+        if !display_name.is_empty() {
+            cand.preferred_name = Some(display_name.to_string());
+        }
+        out.push(cand);
     }
     out
+}
+
+pub fn parse_flatpak_updates(stdout: &str) -> Vec<RawCandidate> {
+    parse_flatpak_remote_updates(stdout, "system", &HashMap::new())
+}
+
+fn is_benign_flatpak_scope_err(stderr: &str) -> bool {
+    let low = stderr.to_ascii_lowercase();
+    low.contains("no remote refs")
+        || low.contains("no remotes")
+        || low.contains("no remote configured")
+        || low.contains("not configured")
+}
+
+fn scan_flatpak_updates(bin: &Path) -> Result<Vec<RawCandidate>, String> {
+    let installed = run_low_prio_bounded(
+        bin,
+        &[
+            "list",
+            "--columns=application:f,version:f,branch:f,active:f,installation:f,ref:f",
+        ],
+        None,
+        10,
+    )
+    .ok()
+    .filter(|o| o.status.success())
+    .map(|o| parse_flatpak_installed(&String::from_utf8_lossy(&o.stdout)))
+    .unwrap_or_default();
+
+    let mut combined = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut hard_errors = Vec::new();
+
+    for (scope, scope_flag) in [("system", "--system"), ("user", "--user")] {
+        let res = run_low_prio_bounded(
+            bin,
+            &[
+                "remote-ls",
+                scope_flag,
+                "--updates",
+                "--columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f",
+            ],
+            None,
+            20,
+        );
+        match res {
+            Ok(out) if out.status.success() => {
+                for item in parse_flatpak_remote_updates(&String::from_utf8_lossy(&out.stdout), scope, &installed) {
+                    let key = item
+                        .unique_id
+                        .clone()
+                        .unwrap_or_else(|| format!("flatpak:{scope}:{}", item.raw_name));
+                    if seen_ids.insert(key) {
+                        combined.push(item);
+                    }
+                }
+            }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if !is_benign_flatpak_scope_err(&stderr) {
+                    hard_errors.push(format_cmd_error(&format!("flatpak({scope})"), &out));
+                }
+            }
+            Err(e) => {
+                hard_errors.push(format!("flatpak({scope}): {e}"));
+            }
+        }
+    }
+
+    if combined.is_empty() && !hard_errors.is_empty() {
+        return Err(hard_errors.join("; "));
+    }
+    Ok(combined)
 }
 
 pub fn is_os_managed_node_pkg(pkg_name: &str, location_hint: Option<&str>) -> bool {
@@ -398,7 +792,7 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
         return Vec::new();
     };
     let mut out = Vec::new();
-    if let Some(arr) = val.as_array() {
+        if let Some(arr) = val.as_array() {
         for p in arr {
             let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
                 continue;
@@ -410,18 +804,17 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
             if cur_ver == new_ver {
                 continue;
             }
-            out.push(RawCandidate {
-                provider: provider.to_string(),
-                category: "developer".to_string(),
-                sub_group: Some("node".to_string()),
-                raw_name: name.to_string(),
-                summary: String::new(),
-                current_version: cur_ver.to_string(),
-                new_version: new_ver.to_string(),
-                download_bytes: 0,
-                selectable: true,
-                advisories: Vec::new(),
-            });
+            out.push(RawCandidate::new(
+                provider,
+                "developer",
+                Some("node".to_string()),
+                name,
+                "",
+                cur_ver,
+                new_ver,
+                0,
+                true,
+            ));
         }
         return out;
     }
@@ -445,18 +838,17 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
         if provider == "npm" && is_os_managed_node_pkg(name, loc) {
             continue;
         }
-        out.push(RawCandidate {
-            provider: provider.to_string(),
-            category: "developer".to_string(),
-            sub_group: Some("node".to_string()),
-            raw_name: name.clone(),
-            summary: String::new(),
-            current_version: cur_ver.to_string(),
-            new_version: new_ver.to_string(),
-            download_bytes: 0,
-            selectable: true,
-            advisories: Vec::new(),
-        });
+        out.push(RawCandidate::new(
+            provider,
+            "developer",
+            Some("node".to_string()),
+            name.clone(),
+            "",
+            cur_ver,
+            new_ver,
+            0,
+            true,
+        ));
     }
     out
 }
@@ -511,18 +903,17 @@ pub fn parse_bun_outdated_table(stdout: &str) -> Vec<RawCandidate> {
         if !cur.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             continue;
         }
-        out.push(RawCandidate {
-            provider: "bun".into(),
-            category: "developer".into(),
-            sub_group: Some("bun".into()),
-            raw_name: pkg.to_string(),
-            summary: "Bun global CLI paketi".into(),
-            current_version: cur.to_string(),
-            new_version: latest.to_string(),
-            download_bytes: 0,
-            selectable: true,
-            advisories: Vec::new(),
-        });
+        out.push(RawCandidate::new(
+            "bun",
+            "developer",
+            Some("bun".into()),
+            pkg,
+            "Bun global CLI paketi",
+            cur,
+            latest,
+            0,
+            true,
+        ));
     }
     out
 }
@@ -550,7 +941,9 @@ pub fn parse_cargo_crates2_json(json_text: &str) -> Vec<(String, String)> {
 pub fn parse_cargo_search_version(stdout: &str, expected_crate: &str) -> Option<String> {
     for line in stdout.lines() {
         let (left, _) = line.split_once('#').unwrap_or((line, ""));
-        let (name, ver_part) = left.split_once('=')?;
+        let Some((name, ver_part)) = left.split_once('=') else {
+            continue;
+        };
         if name.trim() == expected_crate {
             let v = ver_part.trim().trim_matches('"').trim();
             if !v.is_empty() {
@@ -579,18 +972,17 @@ pub fn parse_brew_outdated_json(stdout: &str) -> Vec<RawCandidate> {
                 .unwrap_or("");
             let new_v = f.get("current_version").and_then(|v| v.as_str()).unwrap_or("");
             if !new_v.is_empty() && cur != new_v {
-                out.push(RawCandidate {
-                    provider: "brew".into(),
-                    category: "developer".into(),
-                    sub_group: Some("brew".into()),
-                    raw_name: name.into(),
-                    summary: "Homebrew paketi".into(),
-                    current_version: cur.into(),
-                    new_version: new_v.into(),
-                    download_bytes: 0,
-                    selectable: true,
-                    advisories: Vec::new(),
-                });
+                out.push(RawCandidate::new(
+                    "brew",
+                    "developer",
+                    Some("brew".into()),
+                    name,
+                    "Homebrew paketi",
+                    cur,
+                    new_v,
+                    0,
+                    true,
+                ));
             }
         }
     }
@@ -611,18 +1003,17 @@ pub fn parse_mise_outdated_json(stdout: &str) -> Vec<RawCandidate> {
         };
         let cur = info.get("current").and_then(|v| v.as_str()).unwrap_or("");
         if cur != latest {
-            out.push(RawCandidate {
-                provider: "mise".into(),
-                category: "developer".into(),
-                sub_group: Some("mise".into()),
-                raw_name: name.clone(),
-                summary: "mise çalışma zamanı aracı".into(),
-                current_version: cur.into(),
-                new_version: latest.into(),
-                download_bytes: 0,
-                selectable: true,
-                advisories: Vec::new(),
-            });
+            out.push(RawCandidate::new(
+                "mise",
+                "developer",
+                Some("mise".into()),
+                name.clone(),
+                "mise çalışma zamanı aracı",
+                cur,
+                latest,
+                0,
+                true,
+            ));
         }
     }
     out
@@ -641,18 +1032,17 @@ pub fn parse_composer_outdated_json(stdout: &str) -> Vec<RawCandidate> {
             let cur = p.get("version").and_then(|v| v.as_str()).unwrap_or("");
             let latest = p.get("latest").and_then(|v| v.as_str()).unwrap_or("");
             if !latest.is_empty() && cur != latest {
-                out.push(RawCandidate {
-                    provider: "composer".into(),
-                    category: "developer".into(),
-                    sub_group: Some("php".into()),
-                    raw_name: name.into(),
-                    summary: "Composer global PHP aracı".into(),
-                    current_version: cur.into(),
-                    new_version: latest.into(),
-                    download_bytes: 0,
-                    selectable: true,
-                    advisories: Vec::new(),
-                });
+                out.push(RawCandidate::new(
+                    "composer",
+                    "developer",
+                    Some("php".into()),
+                    name,
+                    "Composer global PHP aracı",
+                    cur,
+                    latest,
+                    0,
+                    true,
+                ));
             }
         }
     }
@@ -674,18 +1064,17 @@ pub fn parse_gem_outdated(stdout: &str) -> Vec<RawCandidate> {
         if Path::new("/usr/lib/ruby/gems").exists() && pkg == "bundler" {
             continue;
         }
-        out.push(RawCandidate {
-            provider: "gem".into(),
-            category: "developer".into(),
-            sub_group: Some("ruby".into()),
-            raw_name: pkg.to_string(),
-            summary: "RubyGems paketi".into(),
-            current_version: cur.trim().to_string(),
-            new_version: latest.to_string(),
-            download_bytes: 0,
-            selectable: true,
-            advisories: Vec::new(),
-        });
+        out.push(RawCandidate::new(
+            "gem",
+            "developer",
+            Some("ruby".into()),
+            pkg,
+            "RubyGems paketi",
+            cur.trim(),
+            latest,
+            0,
+            true,
+        ));
     }
     out
 }
@@ -713,46 +1102,45 @@ fn query_snapd_socket() -> Vec<RawCandidate> {
             let Some(name) = s.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
-            out.push(RawCandidate {
-                provider: "snap".to_string(),
-                category: "application".to_string(),
-                sub_group: None,
-                raw_name: name.to_string(),
-                summary: s.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                current_version: s.get("installed_version").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                new_version: s.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                download_bytes: s.get("download-size").and_then(|v| v.as_u64()).unwrap_or(0),
-                selectable: true,
-                advisories: Vec::new(),
-            });
+            out.push(RawCandidate::new(
+                "snap",
+                "application",
+                None,
+                name,
+                s.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
+                s.get("installed_version").and_then(|v| v.as_str()).unwrap_or(""),
+                s.get("version").and_then(|v| v.as_str()).unwrap_or(""),
+                s.get("download-size").and_then(|v| v.as_u64()).unwrap_or(0),
+                true,
+            ));
         }
     }
     out
 }
 
-fn scan_bun_global(bun_bin: &Path) -> Vec<RawCandidate> {
+fn scan_bun_global(bun_bin: &Path) -> Result<Vec<RawCandidate>, String> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let global_dir = home.join(".bun/install/global");
     let pkg_json = global_dir.join("package.json");
     let Ok(txt) = fs::read_to_string(&pkg_json) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if val.get("dependencies").and_then(|d| d.as_object()).is_none_or(|d| d.is_empty()) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    if let Ok(out) = run_low_prio_bounded(bun_bin, &["outdated", "--no-progress"], Some(&global_dir), 8) {
-        let parsed = parse_bun_outdated_table(&String::from_utf8_lossy(&out.stdout));
-        if !parsed.is_empty() {
-            return parsed;
-        }
+    let out = run_low_prio_bounded(bun_bin, &["outdated", "--no-progress"], Some(&global_dir), 12)
+        .map_err(|e| format!("bun: {e}"))?;
+    let parsed = parse_bun_outdated_table(&String::from_utf8_lossy(&out.stdout));
+    if !parsed.is_empty() || out.status.code() == Some(0) || out.status.code() == Some(1) {
+        return Ok(parsed);
     }
-    Vec::new()
+    Err(format_cmd_error("bun", &out))
 }
 
 fn scan_cargo_global(cargo_bin: &Path) -> Vec<RawCandidate> {
@@ -770,18 +1158,17 @@ fn scan_cargo_global(cargo_bin: &Path) -> Vec<RawCandidate> {
             if res.status.success() {
                 if let Some(latest) = parse_cargo_search_version(&String::from_utf8_lossy(&res.stdout), &crate_name) {
                     if latest != cur_ver {
-                        out.push(RawCandidate {
-                            provider: "cargo".into(),
-                            category: "developer".into(),
-                            sub_group: Some("rust".into()),
-                            raw_name: crate_name,
-                            summary: "Cargo global Rust ikilisi".into(),
-                            current_version: cur_ver,
-                            new_version: latest,
-                            download_bytes: 0,
-                            selectable: true,
-                            advisories: Vec::new(),
-                        });
+                        out.push(RawCandidate::new(
+                            "cargo",
+                            "developer",
+                            Some("rust".into()),
+                            crate_name,
+                            "Cargo global Rust ikilisi",
+                            cur_ver,
+                            latest,
+                            0,
+                            true,
+                        ));
                     }
                 }
             }
@@ -834,36 +1221,47 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 Ok(out) => {
                     if let Some(pac) = find_in_path("pacman") {
                         if let Ok(fb) = run_low_prio_bounded(&pac, &["-Qu"], None, 8) {
-                            return Ok(parse_pacman_like(&String::from_utf8_lossy(&fb.stdout), "pacman"));
+                            if fb.status.code() == Some(0)
+                                || (fb.status.code() == Some(1) && fb.stderr.is_empty())
+                            {
+                                return Ok(parse_pacman_like(&String::from_utf8_lossy(&fb.stdout), "pacman"));
+                            }
                         }
                     }
-                    Err(format!("pacman: {}", String::from_utf8_lossy(&out.stderr).trim()))
+                    Err(format_cmd_error("pacman", &out))
                 }
                 Err(e) => Err(format!("pacman: {e}")),
             }));
         } else if let Some(pac) = find_in_path("pacman") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&pac, &["-Qu"], None, 10).map_err(|e| format!("pacman: {e}"))?;
-                Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), "pacman"))
+                if out.status.code() == Some(0) || (out.status.code() == Some(1) && out.stderr.is_empty()) {
+                    Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), "pacman"))
+                } else {
+                    Err(format_cmd_error("pacman", &out))
+                }
             }));
         }
     } else if is_active("rpm-ostree") {
         if let Some(bin) = find_in_path("rpm-ostree") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["upgrade", "--check"], None, 25).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["upgrade", "--check"], None, 25)
+                    .map_err(|e| format!("rpm-ostree: {e}"))?;
+                if !matches!(out.status.code(), Some(0) | Some(77)) {
+                    return Err(format_cmd_error("rpm-ostree", &out));
+                }
                 if String::from_utf8_lossy(&out.stdout).contains("AvailableUpdate") {
-                    Ok(vec![RawCandidate {
-                        provider: "rpm-ostree".into(),
-                        category: "system".into(),
-                        sub_group: None,
-                        raw_name: "ostree-system-image".into(),
-                        summary: "Atomik işletim sistemi imajı güncellemesi".into(),
-                        current_version: "current".into(),
-                        new_version: "available".into(),
-                        download_bytes: 0,
-                        selectable: false,
-                        advisories: Vec::new(),
-                    }])
+                    Ok(vec![RawCandidate::new(
+                        "rpm-ostree",
+                        "system",
+                        None,
+                        "ostree-system-image",
+                        "Atomik işletim sistemi imajı güncellemesi",
+                        "current",
+                        "available",
+                        0,
+                        false,
+                    )])
                 } else {
                     Ok(Vec::new())
                 }
@@ -872,21 +1270,24 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     } else if is_active("bootc") {
         if let Some(bin) = find_in_path("bootc") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["upgrade", "--check"], None, 20).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["upgrade", "--check"], None, 20)
+                    .map_err(|e| format!("bootc: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("bootc", &out));
+                }
                 let s = String::from_utf8_lossy(&out.stdout);
                 if s.contains("Update available") || s.contains("Queued") {
-                    Ok(vec![RawCandidate {
-                        provider: "bootc".into(),
-                        category: "system".into(),
-                        sub_group: None,
-                        raw_name: "bootc-container-image".into(),
-                        summary: "OCI işletim sistemi konteyneri güncellemesi".into(),
-                        current_version: "current".into(),
-                        new_version: "available".into(),
-                        download_bytes: 0,
-                        selectable: false,
-                        advisories: Vec::new(),
-                    }])
+                    Ok(vec![RawCandidate::new(
+                        "bootc",
+                        "system",
+                        None,
+                        "bootc-container-image",
+                        "OCI işletim sistemi konteyneri güncellemesi",
+                        "current",
+                        "available",
+                        0,
+                        false,
+                    )])
                 } else {
                     Ok(Vec::new())
                 }
@@ -895,42 +1296,33 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     } else if is_active("dnf5") {
         if let Some(bin) = find_in_path("dnf5") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["check-upgrade", "--json"], None, 25).map_err(|e| e.to_string())?;
-                let mut list = Vec::new();
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                    if let Some(arr) = val.as_array() {
-                        for p in arr {
-                            if let Some(name) = p.get("name").and_then(|v| v.as_str()) {
-                                list.push(RawCandidate {
-                                    provider: "dnf5".into(),
-                                    category: "system".into(),
-                                    sub_group: None,
-                                    raw_name: name.into(),
-                                    summary: String::new(),
-                                    current_version: p.get("installed_version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                                    new_version: p.get("evr").and_then(|v| v.as_str()).unwrap_or("").into(),
-                                    download_bytes: 0,
-                                    selectable: true,
-                                    advisories: Vec::new(),
-                                });
-                            }
-                        }
-                    }
+                let out = run_low_prio_bounded(&bin, &["-q", "check-upgrade"], None, 25)
+                    .map_err(|e| format!("dnf5: {e}"))?;
+                if !matches!(out.status.code(), Some(0) | Some(100)) {
+                    return Err(format_cmd_error("dnf5", &out));
                 }
-                Ok(list)
+                Ok(parse_dnf_check_upgrade(&String::from_utf8_lossy(&out.stdout), "dnf5"))
             }));
         }
     } else if is_active("dnf") {
         if let Some(bin) = find_in_path("dnf") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-q", "check-upgrade"], None, 25).map_err(|e| e.to_string())?;
-                Ok(parse_dnf4_check_upgrade(&String::from_utf8_lossy(&out.stdout)))
+                let out = run_low_prio_bounded(&bin, &["-q", "check-upgrade"], None, 25)
+                    .map_err(|e| format!("dnf: {e}"))?;
+                if !matches!(out.status.code(), Some(0) | Some(100)) {
+                    return Err(format_cmd_error("dnf", &out));
+                }
+                Ok(parse_dnf_check_upgrade(&String::from_utf8_lossy(&out.stdout), "dnf"))
             }));
         }
     } else if is_active("apt") {
         if let Some(bin) = find_in_path("apt") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["list", "--upgradable"], None, 20).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["list", "--upgradable"], None, 20)
+                    .map_err(|e| format!("apt: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("apt", &out));
+                }
                 Ok(parse_apt_upgradable(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
@@ -943,46 +1335,72 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 } else {
                     &["--non-interactive", "--xmlout", "list-updates"]
                 };
-                let out = run_low_prio_bounded(&bin, args, None, 25).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, args, None, 25)
+                    .map_err(|e| format!("zypper: {e}"))?;
+                if !matches!(out.status.code(), Some(0) | Some(100)) {
+                    return Err(format_cmd_error("zypper", &out));
+                }
                 Ok(parse_zypper_xml(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
     } else if is_active("xbps") {
         if let Some(bin) = find_in_path("xbps-install") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-Mun"], None, 20).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["-Mun"], None, 20)
+                    .map_err(|e| format!("xbps: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("xbps", &out));
+                }
                 Ok(parse_xbps_updates(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
     } else if is_active("apk") {
         if let Some(bin) = find_user_tool("apk") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["list", "-u"], None, 15).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["list", "-u"], None, 15)
+                    .map_err(|e| format!("apk: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("apk", &out));
+                }
                 Ok(parse_apk_updates(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
     } else if is_active("eopkg") {
         if let Some(bin) = find_in_path("eopkg") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["lu", "-N"], None, 20).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["lu", "-N"], None, 20)
+                    .map_err(|e| format!("eopkg: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("eopkg", &out));
+                }
                 let mut list = Vec::new();
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     if let Some((pkg, rest)) = line.split_once(" - ") {
-                        list.push(RawCandidate {
-                            provider: "eopkg".into(),
-                            category: "system".into(),
-                            sub_group: None,
-                            raw_name: pkg.trim().into(),
-                            summary: rest.trim().into(),
-                            current_version: "installed".into(),
-                            new_version: "available".into(),
-                            download_bytes: 0,
-                            selectable: false,
-                            advisories: Vec::new(),
-                        });
+                        list.push(RawCandidate::new(
+                            "eopkg",
+                            "system",
+                            None,
+                            pkg.trim(),
+                            rest.trim(),
+                            "installed",
+                            "available",
+                            0,
+                            false,
+                        ));
                     }
                 }
                 Ok(list)
+            }));
+        }
+    } else if is_active("emerge") {
+        if let Some(bin) = find_in_path("emerge") {
+            tasks.push_back(Box::new(move || {
+                let out = run_low_prio_bounded(&bin, &["-puDN", "--color=n", "@world"], None, 35)
+                    .map_err(|e| format!("emerge: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("emerge", &out));
+                }
+                Ok(parse_emerge_pretend(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
     }
@@ -992,8 +1410,16 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         if is_active(aur_name) {
             if let Some(bin) = find_in_path(aur_name) {
                 tasks.push_back(Box::new(move || {
-                    let out = run_low_prio_bounded(&bin, &["-Qua"], None, 18).map_err(|e| e.to_string())?;
-                    Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), aur_name))
+                    let out = run_low_prio_bounded(&bin, &["-Qua"], None, 18)
+                        .map_err(|e| format!("{aur_name}: {e}"))?;
+                    // Arch AUR helpers exit 1 with empty stderr when 0 AUR updates exist.
+                    if out.status.code() == Some(0)
+                        || (out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).trim().is_empty())
+                    {
+                        Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), aur_name))
+                    } else {
+                        Err(format_cmd_error(aur_name, &out))
+                    }
                 }));
                 break;
             }
@@ -1003,16 +1429,7 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     // 3. Universal Apps & Firmware (flatpak, snap, fwupd, brew)
     if is_active("flatpak") {
         if let Some(bin) = find_in_path("flatpak") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(
-                    &bin,
-                    &["remote-ls", "--updates", "--columns=application,version,branch,installation"],
-                    None,
-                    18,
-                )
-                .map_err(|e| e.to_string())?;
-                Ok(parse_flatpak_updates(&String::from_utf8_lossy(&out.stdout)))
-            }));
+            tasks.push_back(Box::new(move || scan_flatpak_updates(&bin)));
         }
     }
     if is_active("snap") {
@@ -1021,7 +1438,12 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     if is_active("fwupd") {
         if let Some(bin) = find_in_path("fwupdmgr") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["get-updates", "--json"], None, 10).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["get-updates", "--json"], None, 10)
+                    .map_err(|e| format!("fwupd: {e}"))?;
+                // fwupdmgr exits 2 when there are no firmware updates available
+                if !matches!(out.status.code(), Some(0) | Some(2)) {
+                    return Err(format_cmd_error("fwupd", &out));
+                }
                 let mut list = Vec::new();
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                     if let Some(devs) = val.get("Devices").and_then(|d| d.as_array()) {
@@ -1029,18 +1451,17 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                             let name = dev.get("Name").and_then(|v| v.as_str()).unwrap_or("Firmware");
                             let cur = dev.get("Version").and_then(|v| v.as_str()).unwrap_or("");
                             if let Some(rel) = dev.get("Releases").and_then(|r| r.as_array()).and_then(|a| a.first()) {
-                                list.push(RawCandidate {
-                                    provider: "fwupd".into(),
-                                    category: "firmware".into(),
-                                    sub_group: None,
-                                    raw_name: name.into(),
-                                    summary: rel.get("Summary").and_then(|v| v.as_str()).unwrap_or("Hardware firmware").into(),
-                                    current_version: cur.into(),
-                                    new_version: rel.get("Version").and_then(|v| v.as_str()).unwrap_or("").into(),
-                                    download_bytes: rel.get("Size").and_then(|v| v.as_u64()).unwrap_or(0),
-                                    selectable: true,
-                                    advisories: Vec::new(),
-                                });
+                                list.push(RawCandidate::new(
+                                    "fwupd",
+                                    "firmware",
+                                    None,
+                                    name,
+                                    rel.get("Summary").and_then(|v| v.as_str()).unwrap_or("Hardware firmware"),
+                                    cur,
+                                    rel.get("Version").and_then(|v| v.as_str()).unwrap_or(""),
+                                    rel.get("Size").and_then(|v| v.as_u64()).unwrap_or(0),
+                                    true,
+                                ));
                             }
                         }
                     }
@@ -1053,21 +1474,37 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     // 4. Runtimes & Developer Toolchains
     if is_active("bun") {
         if let Some(bin) = find_user_tool("bun") {
-            tasks.push_back(Box::new(move || Ok(scan_bun_global(&bin))));
+            tasks.push_back(Box::new(move || scan_bun_global(&bin)));
         }
     }
     if is_active("npm") {
         if let Some(bin) = find_user_tool("npm") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-g", "outdated", "--json", "--long"], None, 10).map_err(|e| e.to_string())?;
-                Ok(parse_node_outdated_json(&String::from_utf8_lossy(&out.stdout), "npm"))
+                let out = run_low_prio_bounded(&bin, &["-g", "outdated", "--json", "--long"], None, 12)
+                    .map_err(|e| format!("npm: {e}"))?;
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout) {
+                    if let Some(err_obj) = val.get("error").and_then(|e| e.as_object()) {
+                        let code = err_obj.get("code").and_then(|v| v.as_str()).unwrap_or("ERR");
+                        let sum = err_obj.get("summary").and_then(|v| v.as_str()).unwrap_or("outdated failed");
+                        return Err(format!("npm: {code} {sum}"));
+                    }
+                }
+                if !matches!(out.status.code(), Some(0) | Some(1)) {
+                    return Err(format_cmd_error("npm", &out));
+                }
+                Ok(parse_node_outdated_json(&stdout, "npm"))
             }));
         }
     }
     if is_active("pnpm") {
         if let Some(bin) = find_user_tool("pnpm") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-g", "outdated", "--json"], None, 10).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["-g", "outdated", "--json"], None, 12)
+                    .map_err(|e| format!("pnpm: {e}"))?;
+                if !matches!(out.status.code(), Some(0) | Some(1)) {
+                    return Err(format_cmd_error("pnpm", &out));
+                }
                 Ok(parse_node_outdated_json(&String::from_utf8_lossy(&out.stdout), "pnpm"))
             }));
         }
@@ -1080,23 +1517,26 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     if is_active("rustup") {
         if let Some(bin) = find_user_tool("rustup") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["check"], None, 12).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["check"], None, 12)
+                    .map_err(|e| format!("rustup: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("rustup", &out));
+                }
                 let mut list = Vec::new();
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     if let Some((tc, rest)) = line.split_once(" - Update available : ") {
                         if let Some((old_v, new_v)) = rest.split_once(" -> ") {
-                            list.push(RawCandidate {
-                                provider: "rustup".into(),
-                                category: "developer".into(),
-                                sub_group: Some("rust".into()),
-                                raw_name: format!("rustup-{}", tc.trim()),
-                                summary: format!("Rust toolchain ({})", tc.trim()),
-                                current_version: old_v.trim().into(),
-                                new_version: new_v.trim().into(),
-                                download_bytes: 0,
-                                selectable: true,
-                                advisories: Vec::new(),
-                            });
+                            list.push(RawCandidate::new(
+                                "rustup",
+                                "developer",
+                                Some("rust".into()),
+                                format!("rustup-{}", tc.trim()),
+                                format!("Rust toolchain ({})", tc.trim()),
+                                old_v.trim(),
+                                new_v.trim(),
+                                0,
+                                true,
+                            ));
                         }
                     }
                 }
@@ -1107,7 +1547,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     if is_active("brew") {
         if let Some(bin) = find_user_tool("brew") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["outdated", "--json=v2"], None, 15).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["outdated", "--json=v2"], None, 15)
+                    .map_err(|e| format!("brew: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("brew", &out));
+                }
                 Ok(parse_brew_outdated_json(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
@@ -1115,7 +1559,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     if is_active("mise") {
         if let Some(bin) = find_user_tool("mise") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["outdated", "--json"], None, 10).map_err(|e| e.to_string())?;
+                let out = run_low_prio_bounded(&bin, &["outdated", "--json"], None, 10)
+                    .map_err(|e| format!("mise: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("mise", &out));
+                }
                 Ok(parse_mise_outdated_json(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
@@ -1124,7 +1572,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         if let Some(bin) = find_user_tool("composer") {
             if std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".config/composer/composer.json").is_file()) {
                 tasks.push_back(Box::new(move || {
-                    let out = run_low_prio_bounded(&bin, &["global", "outdated", "--format=json"], None, 10).map_err(|e| e.to_string())?;
+                    let out = run_low_prio_bounded(&bin, &["global", "outdated", "--format=json"], None, 10)
+                        .map_err(|e| format!("composer: {e}"))?;
+                    if !out.status.success() {
+                        return Err(format_cmd_error("composer", &out));
+                    }
                     Ok(parse_composer_outdated_json(&String::from_utf8_lossy(&out.stdout)))
                 }));
             }
@@ -1134,7 +1586,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         if let Some(bin) = find_user_tool("gem") {
             if std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".local/share/gem").is_dir()) {
                 tasks.push_back(Box::new(move || {
-                    let out = run_low_prio_bounded(&bin, &["outdated", "--user-install"], None, 10).map_err(|e| e.to_string())?;
+                    let out = run_low_prio_bounded(&bin, &["outdated", "--user-install"], None, 10)
+                        .map_err(|e| format!("gem: {e}"))?;
+                    if !out.status.success() {
+                        return Err(format_cmd_error("gem", &out));
+                    }
                     Ok(parse_gem_outdated(&String::from_utf8_lossy(&out.stdout)))
                 }));
             }
@@ -1143,22 +1599,46 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     if is_active("deno") {
         if let Some(bin) = find_user_tool("deno") {
             tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["upgrade", "--dry-run"], None, 8).map_err(|e| e.to_string())?;
-                let s = String::from_utf8_lossy(&out.stdout);
-                if let Some(line) = s.lines().find(|l| l.contains("Found latest version")) {
-                    let new_v = line.split_whitespace().last().unwrap_or("latest").trim_start_matches('v');
-                    return Ok(vec![RawCandidate {
-                        provider: "deno".into(),
-                        category: "developer".into(),
-                        sub_group: Some("deno".into()),
-                        raw_name: "deno".into(),
-                        summary: "Deno çalışma zamanı".into(),
-                        current_version: "installed".into(),
-                        new_version: new_v.into(),
-                        download_bytes: 0,
-                        selectable: true,
-                        advisories: Vec::new(),
-                    }]);
+                let out = run_low_prio_bounded(&bin, &["upgrade", "--dry-run"], None, 10)
+                    .map_err(|e| format!("deno: {e}"))?;
+                if !out.status.success() {
+                    return Err(format_cmd_error("deno", &out));
+                }
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                if let Some(line) = combined.lines().find(|l| l.contains("Found latest version")) {
+                    let new_v = line
+                        .split_whitespace()
+                        .last()
+                        .unwrap_or("latest")
+                        .trim_start_matches('v')
+                        .trim_end_matches('.');
+                    let cur_v = run_low_prio_bounded(&bin, &["--version"], None, 4)
+                        .ok()
+                        .and_then(|o| {
+                            String::from_utf8_lossy(&o.stdout)
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| "installed".to_string());
+                    if cur_v != new_v {
+                        return Ok(vec![RawCandidate::new(
+                            "deno",
+                            "developer",
+                            Some("deno".into()),
+                            "deno",
+                            "Deno çalışma zamanı",
+                            cur_v,
+                            new_v,
+                            0,
+                            true,
+                        )]);
+                    }
                 }
                 Ok(Vec::new())
             }));
@@ -1231,7 +1711,7 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
             } else {
                 resolve_display_name(&NamingInput {
                     raw_name: &cand.raw_name,
-                    appstream_name: None,
+                    appstream_name: cand.preferred_name.as_deref(),
                     desktop_name: dt.map(|d| d.name.as_str()),
                     summary: Some(if !cand.summary.is_empty() {
                         cand.summary.as_str()
@@ -1249,7 +1729,9 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 icon_resolver.resolve_icon(&cand.raw_name, &cand.category, urgency, dt)
             };
 
-            let full_id = format!("{}:{}", cand.provider, cand.raw_name);
+            let full_id = cand
+                .unique_id
+                .unwrap_or_else(|| format!("{}:{}", cand.provider, cand.raw_name));
             let held = (cand.provider == "pacman" && ignored_pacman.contains(&cand.raw_name))
                 || settings.pinned_package_ids.contains(&full_id);
             UpdateItem {
@@ -1365,12 +1847,99 @@ mod tests {
 
         let crates2 = r#"{"installs":{"ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)":{}}}"#;
         assert_eq!(parse_cargo_crates2_json(crates2), vec![("ripgrep".to_string(), "14.1.0".to_string())]);
-        assert_eq!(parse_cargo_search_version("ripgrep = \"14.1.1\" # Fast grep", "ripgrep"), Some("14.1.1".to_string()));
+        assert_eq!(
+            parse_cargo_search_version("warning: custom registry\nripgrep = \"14.1.1\" # Fast grep", "ripgrep"),
+            Some("14.1.1".to_string())
+        );
         assert_eq!(parse_gem_outdated("rubocop (1.68.0 < 1.69.1)\n")[0].new_version, "1.69.1");
         assert_eq!(
             parse_composer_outdated_json(r#"{"installed":[{"name":"laravel/installer","version":"5.9.0","latest":"5.10.0"}]}"#)[0].raw_name,
             "laravel/installer"
         );
+    }
+
+    #[test]
+    fn flatpak_multi_branch_commit_diff_and_human_size_parse_cleanly() {
+        assert_eq!(parse_human_size_bytes("131.3\u{00a0}MB"), 131_300_000);
+        assert_eq!(parse_human_size_bytes("15,7 MB"), 15_700_000);
+        assert_eq!(parse_human_size_bytes("282.8 kB"), 282_800);
+        assert_eq!(parse_human_size_bytes("1.5 GiB"), 1_610_612_736);
+
+        let installed_tsv = "\
+dev.vencord.Vesktop\t1.7.0\tstable\t0affde7d8f2b\tsystem\tdev.vencord.Vesktop/x86_64/stable
+moe.kopuz.kopuz\t1.0.1\tstable\t83ade9071e80\tsystem\tmoe.kopuz.kopuz/x86_64/stable
+org.freedesktop.Platform.GL.default\t26.2.7\t26.08\taaaa11112222\tsystem\torg.freedesktop.Platform.GL.default/x86_64/26.08
+org.freedesktop.Platform.GL.default\t26.2.7\t26.08-extra\tbbbb33334444\tsystem\torg.freedesktop.Platform.GL.default/x86_64/26.08-extra
+org.freedesktop.Platform.codecs-extra\t\t26.08-extra\tcccc55556666\tsystem\torg.freedesktop.Platform.codecs-extra/x86_64/26.08-extra
+";
+        let installed = parse_flatpak_installed(installed_tsv);
+
+        let remote_tsv = "\
+dev.vencord.Vesktop\tVesktop\t1.7.2\tstable\t4deb8aaa0873\tapp/dev.vencord.Vesktop/x86_64/stable\t131.3\u{00a0}MB\tflathub
+moe.kopuz.kopuz\tKopuz\t1.0.1\tstable\t01f356be17ab\tapp/moe.kopuz.kopuz/x86_64/stable\t74.9\u{00a0}MB\tflathub
+org.freedesktop.Platform.GL.default\tMesa\t26.2.8\t26.08\t90422795ed84\truntime/org.freedesktop.Platform.GL.default/x86_64/26.08\t150.5\u{00a0}MB\tflathub
+org.freedesktop.Platform.GL.default\tMesa (Extra)\t26.2.8\t26.08-extra\tb813cff50f1c\truntime/org.freedesktop.Platform.GL.default/x86_64/26.08-extra\t150.6\u{00a0}MB\tflathub
+org.freedesktop.Platform.codecs-extra\tCodecs Extra Extension\t\t26.08-extra\tef2593c3ffc5\truntime/org.freedesktop.Platform.codecs-extra/x86_64/26.08-extra\t15.7\u{00a0}MB\tflathub
+";
+        let parsed = parse_flatpak_remote_updates(remote_tsv, "system", &installed);
+        assert_eq!(parsed.len(), 5);
+
+        // Normal version bump
+        assert_eq!(parsed[0].raw_name, "dev.vencord.Vesktop");
+        assert_eq!(parsed[0].preferred_name.as_deref(), Some("Vesktop"));
+        assert_eq!(parsed[0].current_version, "1.7.0");
+        assert_eq!(parsed[0].new_version, "1.7.2");
+        assert_eq!(parsed[0].download_bytes, 131_300_000);
+        assert_eq!(parsed[0].unique_id.as_deref(), Some("flatpak:system:dev.vencord.Vesktop/x86_64/stable"));
+
+        // Commit-only rebuild with same version string
+        assert_eq!(parsed[1].current_version, "1.0.1 (83ade907)");
+        assert_eq!(parsed[1].new_version, "1.0.1 (01f356be)");
+
+        // Two branches of the same runtime ID MUST NOT collide!
+        assert_ne!(parsed[2].unique_id, parsed[3].unique_id);
+        assert_eq!(parsed[2].preferred_name.as_deref(), Some("Mesa"));
+        assert_eq!(parsed[3].preferred_name.as_deref(), Some("Mesa (Extra)"));
+
+        // Empty remote version falls back to branch + commit hash
+        assert_eq!(parsed[4].current_version, "26.08-extra (cccc5555)");
+        assert_eq!(parsed[4].new_version, "26.08-extra (ef2593c3)");
+    }
+
+    #[test]
+    fn dnf5_zypper_tumbleweed_and_emerge_parsers_handle_real_formats() {
+        let dnf_out = "\
+Updating and loading repositories:
+Repositories loaded.
+python3.12.x86_64                 3.12.8-1.fc42          updates
+kernel-core.aarch64               6.18.4-200.fc42        updates
+Obsoleting Packages
+old-pkg.x86_64                    1.0-1.fc42             updates
+";
+        let dnf = parse_dnf_check_upgrade(dnf_out, "dnf5");
+        assert_eq!(dnf.len(), 2);
+        assert_eq!(dnf[0].provider, "dnf5");
+        assert_eq!(dnf[0].raw_name, "python3.12");
+        assert_eq!(dnf[1].raw_name, "kernel-core");
+
+        let zypper_dup_xml = r#"
+<stream><install-summary><to-upgrade>
+<solvable edition="26.2-1.1" name="Mesa" type="package" edition-old="26.1-1.1"/>
+</to-upgrade></install-summary>
+<update edition="6.18.4-1.1" edition-old="6.18.2-1.1" name="kernel-default"/>
+</stream>"#;
+        let zyp = parse_zypper_xml(zypper_dup_xml);
+        assert_eq!(zyp.len(), 2);
+        assert_eq!(zyp[0].raw_name, "Mesa");
+        assert_eq!(zyp[0].current_version, "26.1-1.1");
+        assert_eq!(zyp[1].raw_name, "kernel-default");
+
+        let emerge_out = "[ebuild     U  ] sys-apps/systemd-257.2:0/2 [257.1:0/2] USE=\"acl\"\n";
+        let em = parse_emerge_pretend(emerge_out);
+        assert_eq!(em.len(), 1);
+        assert_eq!(em[0].raw_name, "sys-apps/systemd");
+        assert_eq!(em[0].current_version, "257.1");
+        assert_eq!(em[0].new_version, "257.2");
     }
 
     #[test]

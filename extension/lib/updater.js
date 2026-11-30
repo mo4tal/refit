@@ -182,17 +182,32 @@ export async function runSilentUpdate(items, companion, cancellable) {
 
     let updated = 0;
     let needsTerminal = false;
-    const hasFlatpak = items.some(i => i.provider === 'flatpak');
-    const hasOs = items.some(i => ['pacman', 'paru', 'yay', 'apt', 'dnf5', 'zypper', 'xbps'].includes(i.provider));
+    const flatpakItems = items.filter(i => i.provider === 'flatpak' && !i.held);
+    const hasOs = items.some(i => !i.held && [
+        'pacman', 'paru', 'yay', 'pikaur', 'apt', 'dnf5', 'dnf', 'zypper', 'xbps', 'apk', 'eopkg', 'emerge', 'rpm-ostree', 'bootc', 'nixos',
+    ].includes(i.provider));
 
-    if (hasFlatpak && GLib.find_program_in_path('flatpak')) {
-        const res = await runCommand(['flatpak', 'update', '-y', '--noninteractive'], {
-            cancellable,
-            timeoutMs: 300000,
-            lowPriority: false,
-        });
-        if (res.ok)
-            updated += items.filter(i => i.provider === 'flatpak').length;
+    if (flatpakItems.length > 0 && GLib.find_program_in_path('flatpak')) {
+        const hasSystem = flatpakItems.some(i => i.id?.startsWith('flatpak:system:') || !i.id?.startsWith('flatpak:user:'));
+        const hasUser = flatpakItems.some(i => i.id?.startsWith('flatpak:user:'));
+        if (hasSystem) {
+            const res = await runCommand(['flatpak', 'update', '--system', '-y', '--noninteractive'], {
+                cancellable,
+                timeoutMs: 300000,
+                lowPriority: false,
+            });
+            if (res.ok)
+                updated += flatpakItems.filter(i => !i.id?.startsWith('flatpak:user:')).length;
+        }
+        if (hasUser) {
+            const res = await runCommand(['flatpak', 'update', '--user', '-y', '--noninteractive'], {
+                cancellable,
+                timeoutMs: 300000,
+                lowPriority: false,
+            });
+            if (res.ok)
+                updated += flatpakItems.filter(i => i.id?.startsWith('flatpak:user:')).length;
+        }
     }
 
     if (hasOs)
