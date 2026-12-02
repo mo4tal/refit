@@ -1186,6 +1186,123 @@ fn assets_config_default_path() -> PathBuf {
 }
 
 /// Runs a full parallel read-only scan using the user's saved `RefitSettings` (`~/.config/refit/settings.json`).
+fn scan_antigravity_updates() -> Result<Vec<RawCandidate>, String> {
+    let Some(curl) = find_in_path("curl") else {
+        return Ok(Vec::new());
+    };
+    let mut out_items = Vec::new();
+    let mut errs = Vec::new();
+
+    // 1. Antigravity 2.0 Desktop App (directory, dpkg .deb, or AppImage — x86_64 & aarch64)
+    if let Some(install) = crate::antigravity::detect_antigravity_app() {
+        let manifest_url = crate::antigravity::manifest_url_for_arch();
+        let res = run_low_prio_bounded(
+            &curl,
+            &[
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-time",
+                "8",
+                "-H",
+                "x-app-version: 0.0.0",
+                &manifest_url,
+            ],
+            None,
+            10,
+        );
+        match res {
+            Ok(out) if out.status.success() => {
+                let yaml = String::from_utf8_lossy(&out.stdout);
+                if let Some(manifest) = crate::antigravity::parse_manifest(&yaml) {
+                    if crate::antigravity::is_newer_semver(install.version(), &manifest.version) {
+                        let size_bytes = manifest.estimated_download_bytes(&install);
+                        let mut c = RawCandidate::new(
+                            "antigravity",
+                            "application",
+                            Some("antigravity".into()),
+                            "antigravity-app",
+                            install.summary(),
+                            install.version().to_string(),
+                            manifest.version,
+                            size_bytes,
+                            true,
+                        );
+                        c.preferred_name = Some("Antigravity 2.0".to_string());
+                        out_items.push(c);
+                    }
+                }
+            }
+            Ok(out) => errs.push(format_cmd_error("antigravity-app", &out)),
+            Err(e) => errs.push(format!("antigravity-app: {e}")),
+        }
+    }
+
+    // 2. Antigravity CLI (agy)
+    if let Some(agy_bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) {
+        if let Ok(ver_out) = run_low_prio_bounded(&agy_bin, &["--version"], None, 4) {
+            if ver_out.status.success() {
+                let cur_cli_ver = String::from_utf8_lossy(&ver_out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_start_matches('v')
+                    .to_string();
+                if !cur_cli_ver.is_empty() {
+                    let res = run_low_prio_bounded(
+                        &curl,
+                        &[
+                            "-fsSL",
+                            "--proto",
+                            "=https",
+                            "--proto-redir",
+                            "=https",
+                            "--max-time",
+                            "8",
+                            crate::antigravity::CLI_UPDATER_URL,
+                        ],
+                        None,
+                        10,
+                    );
+                    match res {
+                        Ok(out) if out.status.success() => {
+                            let body = String::from_utf8_lossy(&out.stdout);
+                            if let Some(latest_cli) = crate::antigravity::parse_cli_version_banner(&body) {
+                                if crate::antigravity::is_newer_semver(&cur_cli_ver, &latest_cli) {
+                                    let mut c = RawCandidate::new(
+                                        "antigravity",
+                                        "developer",
+                                        Some("antigravity".into()),
+                                        "antigravity-cli",
+                                        "Google Antigravity komut satırı arayüzü (agy)",
+                                        cur_cli_ver,
+                                        latest_cli,
+                                        0,
+                                        true,
+                                    );
+                                    c.preferred_name = Some("Antigravity CLI (agy)".to_string());
+                                    out_items.push(c);
+                                }
+                            }
+                        }
+                        Ok(out) => errs.push(format_cmd_error("antigravity-cli", &out)),
+                        Err(e) => errs.push(format!("antigravity-cli: {e}")),
+                    }
+                }
+            }
+        }
+    }
+
+    if out_items.is_empty() && !errs.is_empty() {
+        Err(errs.join("; "))
+    } else {
+        Ok(out_items)
+    }
+}
+
 pub fn scan_all(user_overrides: &HashMap<String, String>) -> UpdateSnapshot {
     let settings = RefitSettings::load();
     scan_all_with_settings(user_overrides, &settings)
@@ -1643,6 +1760,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 Ok(Vec::new())
             }));
         }
+    }
+
+    // 4b. Google Antigravity Desktop App & CLI
+    if is_active("antigravity") {
+        tasks.push_back(Box::new(scan_antigravity_updates));
     }
 
     // Execute provider tasks via bounded worker pool + run Hardware & Harmony audits in parallel!

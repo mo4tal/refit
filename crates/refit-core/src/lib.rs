@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+pub mod antigravity;
 pub mod assets;
 pub mod catalog;
 pub mod checkpoint;

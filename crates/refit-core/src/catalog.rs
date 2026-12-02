@@ -59,7 +59,7 @@ pub struct ProviderStatus {
     pub description: String,
 }
 
-/// Complete registry of 42 supported package managers, immutable OS updaters, runtimes, firmware, and theme engines.
+/// Complete registry of 43 supported package managers, immutable OS updaters, runtimes, firmware, and theme engines.
 pub const PROVIDER_CATALOG: &[CatalogDef] = &[
     // --- 1..15: OS & Immutable System Package Managers ---
     CatalogDef {
@@ -293,6 +293,21 @@ pub const PROVIDER_CATALOG: &[CatalogDef] = &[
         config_candidates: &["~/.local/lib/WidevineCdm", "~/.config/net.imput.helium/WidevineCdm"],
         cache_candidates: &["~/.cache/widevine", "~/.local/share/helium-widevine"],
         description: "Yerel tarayıcı DRM / medya bileşenlerini sistem paketlerini bozmadan izole günceller",
+    },
+    CatalogDef {
+        id: "antigravity",
+        name: "Google Antigravity (Masaüstü Uygulaması & CLI)",
+        kind: ProviderKind::UniversalApp,
+        probe_bins: &["antigravity", "agy"],
+        probe_paths: &[
+            "/opt/antigravity/antigravity",
+            "/opt/Antigravity/antigravity",
+            "/usr/lib/antigravity/antigravity",
+            "/usr/share/antigravity/antigravity",
+        ],
+        config_candidates: &["~/.config/antigravity-flags.conf", "~/.gemini/antigravity-cli/settings.json"],
+        cache_candidates: &["~/.cache/antigravity-updater"],
+        description: "Google Antigravity 2.0 masaüstü uygulaması (dizin, .deb veya AppImage) ve agy CLI resmi güncelleme akışı",
     },
 
     // --- 24..27: Multi-Runtime & Toolchain Version Managers ---
@@ -530,6 +545,15 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
         }
         return None;
     }
+    if def.id == "antigravity" {
+        if let Some(install) = crate::antigravity::detect_antigravity_app() {
+            return Some(install.location().to_path_buf());
+        }
+        if let Some(bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) {
+            return Some(bin);
+        }
+        return None;
+    }
     if def.id == "appimage" {
         if let Some(bin) = find_user_tool("appimageupdatetool") {
             return Some(bin);
@@ -556,7 +580,7 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
     None
 }
 
-/// Fast-probes all 42 supported package managers & watchers (< 3 ms, zero child processes).
+/// Fast-probes all 43 supported package managers & watchers (< 3 ms, zero child processes).
 pub fn probe_all_providers(settings: &RefitSettings) -> Vec<ProviderStatus> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     PROVIDER_CATALOG

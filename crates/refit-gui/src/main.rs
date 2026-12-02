@@ -314,6 +314,7 @@ fn provider_label_tr(provider: &str) -> String {
         "zypper" => "Zypper (Sistem Deposu)".into(),
         "flatpak" | "flatpak-unused" => "Flatpak Uygulama Mağazası".into(),
         "snap" => "Snap Uygulama Mağazası".into(),
+        "antigravity" => "Google Antigravity (App & CLI)".into(),
         "fwupd" => "LVFS Donanım Yazılımı (fwupd)".into(),
         "desktop-themes" => "Görünüm, İkon ve İmleç Motoru".into(),
         "hatter" => "Hatter İkon Motoru".into(),

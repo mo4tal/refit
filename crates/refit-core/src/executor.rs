@@ -532,6 +532,19 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
         }
     }
 
+    // 6b. Google Antigravity CLI (`agy update`); desktop app updates run natively via `crate::antigravity`
+    let agy_items = selected_names("antigravity");
+    if agy_items.iter().any(|n| n == "antigravity-cli") {
+        if let Some(agy_bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) {
+            steps.push(PlannedStep {
+                provider: "antigravity".into(),
+                label: "Google Antigravity CLI (agy update)".into(),
+                argv: vec![agy_bin.display().to_string(), "update".into()],
+                needs_root: false,
+            });
+        }
+    }
+
     // 7. Active & Installed Desktop Icon, Cursor, GTK/Shell Theme & Font Repositories (`hatter-update` / `git`)
     for theme_item in active.iter().filter(|i| i.provider == "desktop-themes") {
         if let Some(op) = crate::themes::decode_op_id(&theme_item.raw_name) {
@@ -758,8 +771,11 @@ where
         .filter_map(|i| crate::themes::decode_op_id(&i.raw_name))
         .filter(|op| matches!(op, crate::themes::ThemeUpdateOp::ArchiveInstall { .. }))
         .collect();
+    let run_antigravity_app = items
+        .iter()
+        .any(|i| !i.held && i.provider == "antigravity" && i.raw_name == "antigravity-app");
 
-    if steps.is_empty() && archive_theme_ops.is_empty() {
+    if steps.is_empty() && archive_theme_ops.is_empty() && !run_antigravity_app {
         let msg = "[refit] Uygulanacak güncelleme adımı bulunamadı.\n";
         raw_log.append_raw("refit", "info", "empty", msg.as_bytes())?;
         on_line("refit", msg);
@@ -796,7 +812,7 @@ where
     let mut had_error = false;
     let mut succeeded_steps = 0usize;
 
-    let total_units = steps.len() + archive_theme_ops.len();
+    let total_units = steps.len() + archive_theme_ops.len() + usize::from(run_antigravity_app);
 
     // 2. Execute each CLI step with live 4 KiB streaming + automated diagnostics & safe self-healing
     for (idx, step) in steps.iter().enumerate() {
@@ -941,6 +957,35 @@ where
                     let _ = raw_log.append_raw("desktop-themes", "error", "theme_fail", emsg.as_bytes());
                     on_line("desktop-themes", &emsg);
                 }
+            }
+        }
+    }
+
+    // 2c. Execute Native Rust Google Antigravity 2.0 Desktop App Update (universal Linux, SHA-512 verified, atomic)
+    if run_antigravity_app {
+        if !providers_ran.iter().any(|p| p == "antigravity") {
+            providers_ran.push("antigravity".into());
+        }
+        let banner = format!(
+            "\n=== [{}/{}] Google Antigravity 2.0 Masaüstü Uygulaması ===\n",
+            steps.len() + archive_theme_ops.len() + 1,
+            total_units
+        );
+        let _ = raw_log.append_raw("antigravity", "info", "antigravity_start", banner.as_bytes());
+        on_line("antigravity", &banner);
+
+        match crate::antigravity::apply_antigravity_app_update(|msg| {
+            let _ = raw_log.append_raw("antigravity", "stdout", "antigravity_step", msg.as_bytes());
+            on_line("antigravity", msg);
+        }) {
+            Ok(()) => {
+                succeeded_steps += 1;
+            }
+            Err(e) => {
+                had_error = true;
+                let emsg = format!("[antigravity] Güncelleme başarısız: {e}\n");
+                let _ = raw_log.append_raw("antigravity", "error", "antigravity_fail", emsg.as_bytes());
+                on_line("antigravity", &emsg);
             }
         }
     }
@@ -1118,5 +1163,17 @@ mod tests {
         assert_eq!(out, ":: Proceed with installation? [Y/n] ");
         assert_eq!(received, ":: Proceed with installation? [Y/n] ");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn execution_plan_schedules_antigravity_cli_step() {
+        let items = vec![
+            dummy_item("antigravity", "antigravity-app"),
+            dummy_item("antigravity", "antigravity-cli"),
+        ];
+        let plan = build_execution_plan(&items, true);
+        if find_user_tool("agy").or_else(|| find_in_path("agy")).is_some() {
+            assert!(plan.iter().any(|s| s.provider == "antigravity" && s.argv.iter().any(|a| a == "update")));
+        }
     }
 }

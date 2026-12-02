@@ -10,6 +10,7 @@ fn brand_lookup(token_lower: &str) -> Option<&'static str> {
         "alsa" => Some("ALSA"),
         "amd" => Some("AMD"),
         "amdgpu" => Some("AMDGPU"),
+        "antigravity" => Some("Antigravity"),
         "arch" => Some("Arch"),
         "asdf" => Some("asdf"),
         "btrfs" => Some("Btrfs"),

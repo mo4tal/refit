@@ -1168,7 +1168,7 @@ fn run_smoke_test() -> io::Result<()> {
         terminal.draw(|f| draw_ui(f, &mut app))?;
         app.show_raw_log = false;
     }
-    println!("refit-tui smoke-test: PASSED (4 breakpoints × 8 views + 42-provider catalog)");
+    println!("refit-tui smoke-test: PASSED (4 breakpoints × 8 views + 43-provider catalog)");
     Ok(())
 }
 

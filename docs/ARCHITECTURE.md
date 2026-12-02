@@ -4,7 +4,7 @@
 
 | Path | Responsibility |
 | :--- | :--- |
-| `crates/refit-core/` | Pure-Rust shared engine: 42-provider catalog & parsers, Xcursor binary codec & resizer, Git Blob SHA-1 & archive verifier, EDID/PCIe/NVMe/USB/BT hardware scanner, 28-rule System Harmony engine, SQLite store, checkpoints, and 12-class self-healing executor. |
+| `crates/refit-core/` | Pure-Rust shared engine: 43-provider catalog & parsers (including universal Antigravity 2.0 & CLI updater), Xcursor binary codec & resizer, Git Blob SHA-1 & archive verifier, EDID/PCIe/NVMe/USB/BT hardware scanner, 28-rule System Harmony engine, SQLite store, checkpoints, and 12-class self-healing executor. |
 | `crates/refit-daemon/` | `refitd`: On-demand Session D-Bus service (`dev.mo4tal.Refit`, `/dev/mo4tal/Refit`, interface `dev.mo4tal.Refit.Manager1`). |
 | `crates/refit-gui/` | `refit-gui` (`dev.mo4tal.Refit.Gui`): Adaptive GTK4 + Libadwaita desktop workstation with `GtkPaned` resizable inspector and `AdwBottomSheet` live raw log drawer. |
 | `crates/refit-tui/` | `refit-tui`: Adaptive 4-breakpoint Ratatui + Crossterm terminal workstation with `TestBackend` SVG exporter and `NO_COLOR` support. |
