@@ -14,7 +14,11 @@ import { formatBytes } from './lib/compat.js';
 import { MetadataResolver } from './lib/metadata.js';
 import { RefitPanelIndicator, RefitQuickIndicator } from './lib/panel.js';
 import { scanStandalone } from './lib/providers.js';
-import { evaluateNotification, resolveNotificationUrgency } from './lib/urgency.js';
+import {
+    buildNotificationKey,
+    evaluateNotification,
+    resolveNotificationUrgency,
+} from './lib/urgency.js';
 import {
     checkRebootRequired,
     launchGuiUpdate,
@@ -29,6 +33,7 @@ export default class RefitExtension extends Extension {
         this._metadata = new MetadataResolver();
         this._notifSource = null;
         this._updateNotif = null;
+        this._suppressUpdateNotify = false;
         this._indicator = null;
         this._lastNotifiedKey = '';
 
@@ -46,7 +51,10 @@ export default class RefitExtension extends Extension {
         };
 
         this._companion = new CompanionBridge({
-            onSnapshotUpdated: () => this._syncFromCompanion(),
+            onSnapshotUpdated: () => {
+                const quiet = Boolean(this._state?.updating) || this._suppressUpdateNotify;
+                this._syncFromCompanion(false, { notify: !quiet });
+            },
             onFinished: info => this._onCompanionFinished(info),
         });
 
@@ -132,6 +140,7 @@ export default class RefitExtension extends Extension {
             this._notifSource = null;
         }
         this._updateNotif = null;
+        this._suppressUpdateNotify = false;
 
         this._state = null;
     }
@@ -141,7 +150,7 @@ export default class RefitExtension extends Extension {
         const onExternalExit = () => {
             if (!this._state || this._cancellable?.is_cancelled())
                 return;
-            this._runCheck(true);
+            this._runCheck(true, { notify: false });
         };
         const actions = {
             onSilent: () => this._startSilent(),
@@ -176,7 +185,8 @@ export default class RefitExtension extends Extension {
             this._indicator.updateState(this._state);
     }
 
-    async _runCheck(force) {
+    async _runCheck(force, opts = {}) {
+        const { notify = true, forceNotify = false } = opts;
         if (!this._state || this._state.busy || this._state.updating)
             return;
 
@@ -191,8 +201,15 @@ export default class RefitExtension extends Extension {
             this._state.companionAvailable = hasCompanion;
 
             if (hasCompanion) {
-                await this._companion.checkUpdates(force);
-                await this._syncFromCompanion(force);
+                const prevSuppress = this._suppressUpdateNotify;
+                if (!notify)
+                    this._suppressUpdateNotify = true;
+                try {
+                    await this._companion.checkUpdates(force);
+                    await this._syncFromCompanion(forceNotify, { notify });
+                } finally {
+                    this._suppressUpdateNotify = prevSuppress;
+                }
             } else {
                 const res = await scanStandalone(this._settings, this._metadata, this._cancellable);
                 if (!this._state || this._cancellable.is_cancelled())
@@ -203,7 +220,10 @@ export default class RefitExtension extends Extension {
                 this._state.hasCheckedOnce = true;
                 this._state.rebootRequired = checkRebootRequired();
                 this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
-                this._maybeNotify(force);
+                if (notify)
+                    this._maybeNotify(forceNotify);
+                else
+                    this._recordCurrentNotificationKey();
             }
         } catch (err) {
             if (this._cancellable && !this._cancellable.is_cancelled())
@@ -216,7 +236,8 @@ export default class RefitExtension extends Extension {
         }
     }
 
-    async _syncFromCompanion(force = false) {
+    async _syncFromCompanion(forceNotify = false, opts = {}) {
+        const { notify = true } = opts;
         if (!this._state || !this._companion?.available)
             return;
         try {
@@ -229,14 +250,35 @@ export default class RefitExtension extends Extension {
             this._state.rebootRequired = Boolean(snap.reboot_required) || checkRebootRequired();
             this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
             this._refreshUi();
-            this._maybeNotify(force);
+            if (notify && !this._state.updating && !this._suppressUpdateNotify)
+                this._maybeNotify(forceNotify);
+            else
+                this._recordCurrentNotificationKey();
         } catch (err) {
             console.error(`[Refit] Companion sync failed: ${err.message ?? err}`);
         }
     }
 
-    _maybeNotify(force) {
+    _evaluateCurrentNotification() {
         if (!this._state || !this._settings)
+            return null;
+        return evaluateNotification(this._state.items, {
+            minThreshold: this._settings.get_int('min-notification-threshold'),
+            alwaysNotifyHardware: this._settings.get_boolean('always-notify-hardware'),
+            alwaysNotifySecurity: this._settings.get_boolean('always-notify-security'),
+        });
+    }
+
+    _recordCurrentNotificationKey() {
+        const verdict = this._evaluateCurrentNotification();
+        if (!verdict)
+            return;
+        const urgSetting = this._settings?.get_string('notification-urgency') || 'normal';
+        this._lastNotifiedKey = buildNotificationKey(verdict, urgSetting);
+    }
+
+    _maybeNotify(force) {
+        if (!this._state || !this._settings || this._state.updating || this._suppressUpdateNotify)
             return;
 
         if (!force && this._settings.get_boolean('skip-on-fullscreen')) {
@@ -244,17 +286,12 @@ export default class RefitExtension extends Extension {
                 return;
         }
 
-        const verdict = evaluateNotification(this._state.items, {
-            minThreshold: this._settings.get_int('min-notification-threshold'),
-            alwaysNotifyHardware: this._settings.get_boolean('always-notify-hardware'),
-            alwaysNotifySecurity: this._settings.get_boolean('always-notify-security'),
-        });
-
-        if (!verdict.shouldNotify)
+        const verdict = this._evaluateCurrentNotification();
+        if (!verdict || !verdict.shouldNotify)
             return;
 
         const urgSetting = this._settings.get_string('notification-urgency') || 'normal';
-        const key = `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}:${urgSetting}`;
+        const key = buildNotificationKey(verdict, urgSetting);
         if (!force && key === this._lastNotifiedKey)
             return;
         this._lastNotifiedKey = key;
@@ -276,7 +313,7 @@ export default class RefitExtension extends Extension {
         const onExternalExit = () => {
             if (!this._state || this._cancellable?.is_cancelled())
                 return;
-            this._runCheck(true);
+            this._runCheck(true, { notify: false });
         };
         this._sendNotification(title, body, [
             { label: _('Check & Update'), cb: () => this._startSilent() },
@@ -290,7 +327,17 @@ export default class RefitExtension extends Extension {
             return;
 
         this._state.updating = true;
+        this._suppressUpdateNotify = true;
         this._refreshUi();
+
+        if (this._updateNotif) {
+            try {
+                this._updateNotif.destroy(MessageTray.NotificationDestroyedReason.DISMISSED);
+            } catch {
+                // Already dismissed
+            }
+            this._updateNotif = null;
+        }
 
         try {
             // Re-probe companion so we never miss a running daemon
@@ -309,6 +356,7 @@ export default class RefitExtension extends Extension {
                 this._state.hasCheckedOnce = true;
                 this._state.rebootRequired = checkRebootRequired();
                 this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+                this._recordCurrentNotificationKey();
                 this._refreshUi();
 
                 if (pre.items.filter(i => !i.held).length === 0) {
@@ -326,7 +374,7 @@ export default class RefitExtension extends Extension {
                 return;
 
             if (res.message === 'companion_started') {
-                await this._syncFromCompanion(false);
+                await this._syncFromCompanion(false, { notify: false });
                 return;
             }
 
@@ -339,13 +387,14 @@ export default class RefitExtension extends Extension {
             this._state.hasCheckedOnce = true;
             this._state.rebootRequired = Boolean(res.rebootRequired) || checkRebootRequired();
             this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+            this._recordCurrentNotificationKey();
             this._refreshUi();
 
             if (res.needsTerminal) {
                 const onTermExit = () => {
                     if (!this._state || this._cancellable?.is_cancelled())
                         return;
-                    this._runCheck(true);
+                    this._runCheck(true, { notify: false });
                 };
                 this._sendNotification(
                     _('Terminal needed for system packages'),
@@ -366,6 +415,7 @@ export default class RefitExtension extends Extension {
             if (!this._cancellable?.is_cancelled())
                 console.error(`[Refit] Silent update error: ${err.message ?? err}`);
         } finally {
+            this._suppressUpdateNotify = false;
             if (this._state) {
                 this._state.updating = false;
                 this._refreshUi();
@@ -379,7 +429,7 @@ export default class RefitExtension extends Extension {
         this._state.updating = false;
         this._state.rebootRequired = Boolean(info.rebootRequired) || checkRebootRequired();
         this._refreshUi();
-        this._syncFromCompanion(false);
+        this._syncFromCompanion(false, { notify: false });
 
         if (info.status === 'already_up_to_date') {
             this._sendNotification(

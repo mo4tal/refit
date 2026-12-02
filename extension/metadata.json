@@ -10,8 +10,8 @@
     "50",
     "51"
   ],
-  "version": 4,
-  "version-name": "0.2.3",
+  "version": 5,
+  "version-name": "0.2.4",
   "settings-schema": "org.gnome.shell.extensions.refit",
   "gettext-domain": "refit",
   "session-modes": [

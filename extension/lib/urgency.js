@@ -134,3 +134,17 @@ export function resolveNotificationUrgency(setting, urgencyEnum) {
         return urgencyEnum.CRITICAL ?? urgencyEnum.HIGH ?? urgencyEnum.NORMAL;
     return urgencyEnum.NORMAL;
 }
+
+/**
+ * Builds the deduplication key for an update-available notification.
+ *
+ * @param {object} verdict
+ * @param {string} [urgencySetting='normal']
+ * @returns {string}
+ */
+export function buildNotificationKey(verdict, urgencySetting = 'normal') {
+    if (!verdict?.shouldNotify)
+        return '';
+    const urg = String(urgencySetting || 'normal').trim().toLowerCase() || 'normal';
+    return `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}:${urg}`;
+}

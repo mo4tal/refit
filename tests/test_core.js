@@ -2,7 +2,12 @@
 // GJS Unit Test Suite for Refit Core Logic (`gjs -m tests/test_core.js`)
 
 import { resolveDisplayName, diffVersions } from '../extension/lib/naming.js';
-import { classifyUrgency, evaluateNotification, resolveNotificationUrgency } from '../extension/lib/urgency.js';
+import {
+    buildNotificationKey,
+    classifyUrgency,
+    evaluateNotification,
+    resolveNotificationUrgency,
+} from '../extension/lib/urgency.js';
 import { evaluateBootGate } from '../extension/lib/bootGate.js';
 import {
     parsePacmanLike,
@@ -101,6 +106,8 @@ assertEq(resolveNotificationUrgency('critical', gnomeUrgency), gnomeUrgency.CRIT
 assertEq(resolveNotificationUrgency('', gnomeUrgency), gnomeUrgency.NORMAL, 'empty urgency falls back to NORMAL');
 assertEq(resolveNotificationUrgency('unknown', gnomeUrgency), gnomeUrgency.NORMAL, 'unknown urgency falls back to NORMAL');
 assertEq(resolveNotificationUrgency('high', { LOW: 0, NORMAL: 1, HIGH: 2 }), 2, 'high falls back to HIGH if CRITICAL absent');
+assertEq(buildNotificationKey({ shouldNotify: true, reason: 'threshold', total: 12, hardwareCount: 0 }, 'high'), 'threshold:12:0:high', 'notification dedup key includes urgency');
+assertEq(buildNotificationKey({ shouldNotify: false, reason: 'empty', total: 0, hardwareCount: 0 }, 'high'), '', 'non-notifying verdict produces empty key');
 
 // --- 4. Smart Boot Gate ---
 const calmEnv = { online: true, metered: false, powerSaver: false, load1m: 0.4, cpuCores: 8, fullscreenActive: false };
