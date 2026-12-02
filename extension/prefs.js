@@ -332,9 +332,21 @@ export default class RefitPreferences extends ExtensionPreferences {
             subtitle: _('Controls how prominently GNOME Shell presents the update banner'),
             model: Gtk.StringList.new([_('Low (Silent Tray)'), _('Normal (Standard Banner)'), _('High (Persistent)')]),
         });
-        urgRow.selected = Math.max(0, urgChoices.indexOf(settings.get_string('notification-urgency')));
+        const syncUrgRow = () => {
+            const idx = Math.max(0, urgChoices.indexOf(settings.get_string('notification-urgency')));
+            if (urgRow.selected !== idx)
+                urgRow.selected = idx;
+        };
+        syncUrgRow();
         urgRow.connect('notify::selected', () => {
-            settings.set_string('notification-urgency', urgChoices[urgRow.selected] ?? 'normal');
+            const next = urgChoices[urgRow.selected] ?? 'normal';
+            if (settings.get_string('notification-urgency') !== next)
+                settings.set_string('notification-urgency', next);
+        });
+        const urgSettingsId = settings.connect('changed::notification-urgency', syncUrgRow);
+        window.connect('close-request', () => {
+            settings.disconnect(urgSettingsId);
+            return false;
         });
         notifGroup.add(urgRow);
         generalPage.add(notifGroup);

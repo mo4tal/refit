@@ -14,7 +14,7 @@ import { formatBytes } from './lib/compat.js';
 import { MetadataResolver } from './lib/metadata.js';
 import { RefitPanelIndicator, RefitQuickIndicator } from './lib/panel.js';
 import { scanStandalone } from './lib/providers.js';
-import { evaluateNotification } from './lib/urgency.js';
+import { evaluateNotification, resolveNotificationUrgency } from './lib/urgency.js';
 import {
     checkRebootRequired,
     launchGuiUpdate,
@@ -28,6 +28,7 @@ export default class RefitExtension extends Extension {
         this._cancellable = new Gio.Cancellable();
         this._metadata = new MetadataResolver();
         this._notifSource = null;
+        this._updateNotif = null;
         this._indicator = null;
         this._lastNotifiedKey = '';
 
@@ -60,6 +61,16 @@ export default class RefitExtension extends Extension {
             this._settings.connect('changed::popover-max-items', () => this._refreshUi()),
             this._settings.connect('changed::show-filter-pills', () => this._refreshUi()),
             this._settings.connect('changed::show-next-check-time', () => this._refreshUi()),
+            this._settings.connect('changed::notification-urgency', () => this._onNotificationUrgencyChanged()),
+            this._settings.connect('changed::min-notification-threshold', () => {
+                this._lastNotifiedKey = '';
+            }),
+            this._settings.connect('changed::always-notify-hardware', () => {
+                this._lastNotifiedKey = '';
+            }),
+            this._settings.connect('changed::always-notify-security', () => {
+                this._lastNotifiedKey = '';
+            }),
         ];
 
         this._bootGate = new SmartBootGate(
@@ -120,6 +131,7 @@ export default class RefitExtension extends Extension {
             this._notifSource.destroy();
             this._notifSource = null;
         }
+        this._updateNotif = null;
 
         this._state = null;
     }
@@ -241,7 +253,8 @@ export default class RefitExtension extends Extension {
         if (!verdict.shouldNotify)
             return;
 
-        const key = `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}`;
+        const urgSetting = this._settings.get_string('notification-urgency') || 'normal';
+        const key = `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}:${urgSetting}`;
         if (!force && key === this._lastNotifiedKey)
             return;
         this._lastNotifiedKey = key;
@@ -269,7 +282,7 @@ export default class RefitExtension extends Extension {
             { label: _('Check & Update'), cb: () => this._startSilent() },
             { label: _('Open Refit'), cb: () => launchGuiUpdate(this._companion, () => this.openPreferences(), onExternalExit) },
             { label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion, onExternalExit) },
-        ]);
+        ], { replaceUpdate: true });
     }
 
     async _startSilent() {
@@ -387,7 +400,24 @@ export default class RefitExtension extends Extension {
         );
     }
 
-    _sendNotification(title, body, actions = []) {
+    _onNotificationUrgencyChanged() {
+        this._lastNotifiedKey = '';
+        if (!this._settings || !this._notifSource)
+            return;
+        const nextUrgency = resolveNotificationUrgency(
+            this._settings.get_string('notification-urgency'),
+            MessageTray.Urgency
+        );
+        for (const notif of [...(this._notifSource.notifications ?? [])]) {
+            try {
+                notif.urgency = nextUrgency;
+            } catch {
+                // Notification may already be destroyed
+            }
+        }
+    }
+
+    _sendNotification(title, body, actions = [], opts = {}) {
         if (!this._notifSource) {
             const brandIconPath = `${this.path}/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg`;
             const sourceOpts = { title: 'Refit' };
@@ -400,13 +430,12 @@ export default class RefitExtension extends Extension {
             Main.messageTray.add(this._notifSource);
             this._notifSource.connect('destroy', () => {
                 this._notifSource = null;
+                this._updateNotif = null;
             });
         }
 
         const urgSetting = this._settings?.get_string('notification-urgency') ?? 'normal';
-        const urgency = urgSetting === 'high'
-            ? MessageTray.Urgency.HIGH
-            : (urgSetting === 'low' ? MessageTray.Urgency.LOW : MessageTray.Urgency.NORMAL);
+        const urgency = resolveNotificationUrgency(urgSetting, MessageTray.Urgency);
 
         const notif = new MessageTray.Notification({
             source: this._notifSource,
@@ -414,11 +443,29 @@ export default class RefitExtension extends Extension {
             body,
             urgency,
         });
+        notif.urgency = urgency;
 
         for (const act of actions)
             notif.addAction(act.label, act.cb);
 
+        const prevUpdateNotif = opts.replaceUpdate ? this._updateNotif : null;
+        if (opts.replaceUpdate) {
+            this._updateNotif = notif;
+            notif.connect('destroy', () => {
+                if (this._updateNotif === notif)
+                    this._updateNotif = null;
+            });
+        }
+
         this._notifSource.addNotification(notif);
+
+        if (prevUpdateNotif && prevUpdateNotif !== notif) {
+            try {
+                prevUpdateNotif.destroy(MessageTray.NotificationDestroyedReason.REPLACED);
+            } catch {
+                // Previous notification was already closed
+            }
+        }
     }
 
     _requestReboot() {

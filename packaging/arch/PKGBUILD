@@ -1,6 +1,6 @@
 # Maintainer: mo4tal
 pkgname=refit-companion
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 pkgdesc="Native Rust Companion (D-Bus daemon, GTK4/Libadwaita GUI, Ratatui TUI, Polkit broker) for the Refit GNOME Shell extension"
 arch=('x86_64' 'aarch64')

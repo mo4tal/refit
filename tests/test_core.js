@@ -2,7 +2,7 @@
 // GJS Unit Test Suite for Refit Core Logic (`gjs -m tests/test_core.js`)
 
 import { resolveDisplayName, diffVersions } from '../extension/lib/naming.js';
-import { classifyUrgency, evaluateNotification } from '../extension/lib/urgency.js';
+import { classifyUrgency, evaluateNotification, resolveNotificationUrgency } from '../extension/lib/urgency.js';
 import { evaluateBootGate } from '../extension/lib/bootGate.js';
 import {
     parsePacmanLike,
@@ -92,6 +92,15 @@ assertEq(evaluateNotification(oneHardware, { minThreshold: 5, alwaysNotifyHardwa
 
 const heldOnly = [1, 2, 3, 4, 5, 6].map(n => ({ id: `h:${n}`, urgency: 'standard', held: true }));
 assertEq(evaluateNotification(heldOnly, { minThreshold: 5 }).shouldNotify, false, 'held items ignored');
+
+const gnomeUrgency = { LOW: 0, NORMAL: 1, HIGH: 2, CRITICAL: 3 };
+assertEq(resolveNotificationUrgency('low', gnomeUrgency), gnomeUrgency.LOW, 'low maps to silent tray urgency');
+assertEq(resolveNotificationUrgency('normal', gnomeUrgency), gnomeUrgency.NORMAL, 'normal maps to standard banner urgency');
+assertEq(resolveNotificationUrgency('high', gnomeUrgency), gnomeUrgency.CRITICAL, 'high maps to GNOME CRITICAL for persistent expanded banner');
+assertEq(resolveNotificationUrgency('critical', gnomeUrgency), gnomeUrgency.CRITICAL, 'critical maps to CRITICAL');
+assertEq(resolveNotificationUrgency('', gnomeUrgency), gnomeUrgency.NORMAL, 'empty urgency falls back to NORMAL');
+assertEq(resolveNotificationUrgency('unknown', gnomeUrgency), gnomeUrgency.NORMAL, 'unknown urgency falls back to NORMAL');
+assertEq(resolveNotificationUrgency('high', { LOW: 0, NORMAL: 1, HIGH: 2 }), 2, 'high falls back to HIGH if CRITICAL absent');
 
 // --- 4. Smart Boot Gate ---
 const calmEnv = { online: true, metered: false, powerSaver: false, load1m: 0.4, cpuCores: 8, fullscreenActive: false };

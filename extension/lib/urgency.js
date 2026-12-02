@@ -112,3 +112,25 @@ export function evaluateNotification(items, policy = {}) {
 
     return { shouldNotify: false, reason: 'below_threshold', total, hardwareCount, securityCount, totalBytes };
 }
+
+/**
+ * Maps Refit's `notification-urgency` setting (`low` | `normal` | `high`) to
+ * GNOME Shell's `MessageTray.Urgency` enum.
+ *
+ * In GNOME Shell 46–51 (`ui/messageTray.js`), `Urgency.HIGH` is an unused
+ * legacy enum member that behaves identically to `Urgency.NORMAL` (it auto-hides
+ * after the standard timeout and never auto-expands). Only `Urgency.CRITICAL`
+ * produces a persistent, auto-expanded banner.
+ *
+ * @param {string} setting
+ * @param {{ LOW: number, NORMAL: number, HIGH?: number, CRITICAL?: number }} urgencyEnum
+ * @returns {number}
+ */
+export function resolveNotificationUrgency(setting, urgencyEnum) {
+    const normalized = String(setting ?? 'normal').trim().toLowerCase();
+    if (normalized === 'low')
+        return urgencyEnum.LOW;
+    if (normalized === 'high' || normalized === 'critical')
+        return urgencyEnum.CRITICAL ?? urgencyEnum.HIGH ?? urgencyEnum.NORMAL;
+    return urgencyEnum.NORMAL;
+}
