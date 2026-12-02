@@ -12,22 +12,24 @@ jobs:
   verify:
     name: Build, Unit Tests & GNOME EGO Gate
     runs-on: ubuntu-24.04
+    container:
+      image: fedora:latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install GTK4, Libadwaita, GJS & Build Dependencies
+      - name: Install GTK4, Libadwaita (>= 1.6), GJS & Build Dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libgtk-4-dev libadwaita-1-dev libsqlite3-dev \
-            gjs gir1.2-gtk-4.0 gir1.2-adw-1 gettext libglib2.0-bin zip zstd
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc make git curl tar which python3 pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel sqlite-devel \
+            gjs gettext glib2-devel zip zstd
+
+      - uses: actions/checkout@v4
 
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Compile Schemas, Locales & Run 44 GJS Core Tests + EGO Lint
+      - name: Compile Schemas, Locales & Run GJS Core Tests + EGO Lint
         run: make all pack-ego
 
       - name: Run Rust Workspace Unit & Integration Tests
