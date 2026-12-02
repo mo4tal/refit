@@ -97,13 +97,27 @@ export function resolveNativeTerminalCommand() {
  * @param {import('./companion.js').CompanionBridge} companion
  * @returns {Promise<boolean>}
  */
-export async function launchTerminalUpdate(settings, companion) {
+export async function launchTerminalUpdate(settings, companion, onExit = null) {
     const term = resolveTerminal(settings);
     const cmd = resolveNativeTerminalCommand();
     if (term && cmd) {
         const argv = term.flag ? [term.bin, term.flag, ...cmd] : [term.bin, ...cmd];
         try {
-            Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+            const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+            if (onExit) {
+                proc.wait_async(null, (p, res) => {
+                    try {
+                        p.wait_finish(res);
+                    } catch {
+                        // Ignore exit error
+                    }
+                    try {
+                        onExit();
+                    } catch {
+                        // Ignore callback error
+                    }
+                });
+            }
             return true;
         } catch {
             // Fall through to companion D-Bus
@@ -119,13 +133,28 @@ export async function launchTerminalUpdate(settings, companion) {
  * Launches GUI update mode directly from the desktop session (`~/.local/bin/refit-gui` -> Companion D-Bus -> GNOME Software -> Prefs).
  * @param {import('./companion.js').CompanionBridge} companion
  * @param {() => void} openPrefsFn
+ * @param {(() => void)|null} onExit
  * @returns {Promise<boolean>}
  */
-export async function launchGuiUpdate(companion, openPrefsFn) {
+export async function launchGuiUpdate(companion, openPrefsFn, onExit = null) {
     const guiBin = findCompanionBin('refit-gui');
     if (guiBin) {
         try {
-            Gio.Subprocess.new([guiBin], Gio.SubprocessFlags.NONE);
+            const proc = Gio.Subprocess.new([guiBin], Gio.SubprocessFlags.NONE);
+            if (onExit) {
+                proc.wait_async(null, (p, res) => {
+                    try {
+                        p.wait_finish(res);
+                    } catch {
+                        // Ignore exit error
+                    }
+                    try {
+                        onExit();
+                    } catch {
+                        // Ignore callback error
+                    }
+                });
+            }
             return true;
         } catch {
             // Fall through

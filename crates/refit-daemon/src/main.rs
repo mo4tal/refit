@@ -115,15 +115,58 @@ impl RefitManager {
         Ok(())
     }
 
-    async fn get_snapshot(&self) -> zbus::fdo::Result<String> {
-        let st = self.state.lock().await;
-        if let Some(snap) = &st.snapshot {
-            return serde_json::to_string(snap).map_err(|e| zbus::fdo::Error::Failed(e.to_string()));
-        }
-        if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
-            if let Ok(Some(cached)) = store.load_snapshot() {
-                return serde_json::to_string(&cached).map_err(|e| zbus::fdo::Error::Failed(e.to_string()));
+    async fn reload_snapshot(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
+        let cached = tokio::task::spawn_blocking(|| {
+            RefitStore::open(&RefitStore::default_db_path())
+                .ok()
+                .and_then(|s| s.load_snapshot().ok().flatten())
+        })
+        .await
+        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+
+        let Some(snap) = cached else {
+            return Ok(());
+        };
+        let (total, critical_hw, dl_bytes) = snapshot_metrics(&snap);
+        {
+            let mut st = self.state.lock().await;
+            if st.status != "applying" {
+                st.status = if snap.reboot_required {
+                    "reboot_pending".to_string()
+                } else {
+                    "idle".to_string()
+                };
             }
+            st.snapshot = Some(snap);
+        }
+        let _ = Self::snapshot_updated(&emitter, total, critical_hw, dl_bytes).await;
+        Ok(())
+    }
+
+    async fn get_snapshot(&self) -> zbus::fdo::Result<String> {
+        let mem_snap = {
+            let st = self.state.lock().await;
+            st.snapshot.clone()
+        };
+        let disk_snap = RefitStore::open(&RefitStore::default_db_path())
+            .ok()
+            .and_then(|s| s.load_snapshot().ok().flatten());
+
+        let chosen = match (mem_snap, disk_snap) {
+            (Some(m), Some(d)) => {
+                if d.generated_at_epoch >= m.generated_at_epoch {
+                    Some(d)
+                } else {
+                    Some(m)
+                }
+            }
+            (Some(m), None) => Some(m),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        };
+
+        if let Some(snap) = chosen {
+            return serde_json::to_string(&snap).map_err(|e| zbus::fdo::Error::Failed(e.to_string()));
         }
         Ok(r#"{"items":[],"errors":[],"detected_providers":[],"reboot_required":false}"#.to_string())
     }
@@ -156,40 +199,56 @@ impl RefitManager {
         mode: String,
         selected_ids: Vec<String>,
     ) -> zbus::fdo::Result<String> {
-        let mut maybe_items = {
+        {
             let mut st = self.state.lock().await;
             if st.status == "applying" {
                 return Err(zbus::fdo::Error::Failed("An update is already running".into()));
             }
             st.status = "applying".to_string();
-            st.snapshot.as_ref().map(|s| s.items.clone())
-        };
-
-        // Ensure D-Bus-activated daemon never starts with empty items if extension didn't push snapshot yet
-        if maybe_items.as_ref().is_none_or(|v| v.is_empty()) {
-            if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
-                if let Ok(Some(cached)) = store.load_snapshot() {
-                    if !cached.items.is_empty() {
-                        maybe_items = Some(cached.items);
-                    }
-                }
-            }
-        }
-        if maybe_items.as_ref().is_none_or(|v| v.is_empty()) {
-            if let Ok(fresh) = tokio::task::spawn_blocking(|| scan_all(&HashMap::new())).await {
-                maybe_items = Some(fresh.items);
-            }
         }
 
-        let all_items = maybe_items.unwrap_or_default();
-        let target_items = if selected_ids.is_empty() {
-            all_items
+        // Pre-check: ALWAYS perform a fresh verification scan before applying any updates
+        let _ = Self::progress_changed(&emitter, "active", "checking", "refit", 0.05, 0).await;
+        let fresh_pre = tokio::task::spawn_blocking(|| scan_all(&HashMap::new()))
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        let pre_metrics = snapshot_metrics(&fresh_pre);
+        if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+            let _ = store.save_snapshot(&fresh_pre);
+        }
+
+        let target_items: Vec<_> = if selected_ids.is_empty() {
+            fresh_pre.items.iter().filter(|i| !i.held).cloned().collect()
         } else {
-            all_items
-                .into_iter()
-                .filter(|i| selected_ids.contains(&i.id))
+            fresh_pre
+                .items
+                .iter()
+                .filter(|i| !i.held && selected_ids.contains(&i.id))
+                .cloned()
                 .collect()
         };
+
+        if target_items.is_empty() {
+            let reboot_req = fresh_pre.reboot_required;
+            {
+                let mut st = self.state.lock().await;
+                st.status = if reboot_req {
+                    "reboot_pending".to_string()
+                } else {
+                    "idle".to_string()
+                };
+                st.active_run_id = None;
+                st.snapshot = Some(fresh_pre);
+            }
+            let _ = Self::snapshot_updated(&emitter, pre_metrics.0, pre_metrics.1, pre_metrics.2).await;
+            let _ = Self::update_finished(&emitter, "already_up_to_date", "already_up_to_date", reboot_req, vec![]).await;
+            return Ok("already_up_to_date".to_string());
+        }
+
+        {
+            let mut st = self.state.lock().await;
+            st.snapshot = Some(fresh_pre);
+        }
 
         let _ = Self::progress_changed(&emitter, "active", "applying", "refit", 0.15, 0).await;
 
@@ -199,10 +258,13 @@ impl RefitManager {
         })
         .await;
 
+        // Post-check: ALWAYS perform a final verification scan after updating
         let refreshed = tokio::task::spawn_blocking(|| scan_all(&HashMap::new())).await.ok();
         let mut metrics = (0u32, 0u32, 0u64);
+        let mut final_reboot = false;
         if let Some(ref snap) = refreshed {
             metrics = snapshot_metrics(snap);
+            final_reboot = snap.reboot_required;
             if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
                 let _ = store.save_snapshot(snap);
             }
@@ -210,7 +272,11 @@ impl RefitManager {
 
         {
             let mut st = self.state.lock().await;
-            st.status = "idle".to_string();
+            st.status = if final_reboot {
+                "reboot_pending".to_string()
+            } else {
+                "idle".to_string()
+            };
             st.active_run_id = None;
             if let Some(snap) = refreshed {
                 st.snapshot = Some(snap);
@@ -219,19 +285,20 @@ impl RefitManager {
 
         match res {
             Ok(Ok(manifest)) => {
+                let _ = Self::snapshot_updated(&emitter, metrics.0, metrics.1, metrics.2).await;
                 let _ = Self::update_finished(
                     &emitter,
                     &manifest.run_id,
                     &manifest.status,
-                    manifest.reboot_required,
+                    manifest.reboot_required || final_reboot,
                     vec![],
                 )
                 .await;
-                let _ = Self::snapshot_updated(&emitter, metrics.0, metrics.1, metrics.2).await;
                 Ok(manifest.run_id)
             }
             _ => {
-                let _ = Self::update_finished(&emitter, "err", "failed", false, vec![]).await;
+                let _ = Self::snapshot_updated(&emitter, metrics.0, metrics.1, metrics.2).await;
+                let _ = Self::update_finished(&emitter, "err", "failed", final_reboot, vec![]).await;
                 Err(zbus::fdo::Error::Failed("Update execution failed".into()))
             }
         }

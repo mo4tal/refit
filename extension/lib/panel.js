@@ -312,14 +312,19 @@ class RefitPopoverController {
             badgeIcon = 'emblem-ok-symbolic';
         }
 
-        const badge = new St.Bin({
-            style_class: badgeClass,
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.CENTER,
-            child: this._brandIcon && !state.busy && !state.updating && hwCount === 0
-                ? new St.Icon({ gicon: this._brandIcon, icon_size: 28 })
-                : new St.Icon({ icon_name: badgeIcon, icon_size: 18 }),
-        });
+        const badge = this._brandIcon
+            ? new St.Bin({
+                style_class: 'refit-hero-brand',
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
+                child: new St.Icon({ gicon: this._brandIcon, icon_size: 36 }),
+            })
+            : new St.Bin({
+                style_class: badgeClass,
+                x_align: Clutter.ActorAlign.CENTER,
+                y_align: Clutter.ActorAlign.CENTER,
+                child: new St.Icon({ icon_name: badgeIcon, icon_size: 18 }),
+            });
         row.add_child(badge);
 
         const titleCol = createBox({ vertical: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER });
@@ -465,10 +470,10 @@ class RefitPopoverController {
             can_focus: true,
             reactive: !state.updating,
             x_expand: true,
-            accessible_name: _('Update in Background'),
+            accessible_name: _('Check & Update'),
             child: makeButtonContent(
                 'software-update-available-symbolic',
-                state.updating ? _('Updating…') : _('Update in Background')
+                state.updating ? _('Checking & Updating…') : _('Check & Update')
             ),
         });
         silentBtn.connect('clicked', () => {

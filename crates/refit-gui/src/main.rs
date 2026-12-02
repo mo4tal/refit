@@ -23,7 +23,7 @@ use refit_core::naming::diff_versions;
 use refit_core::providers::scan_all;
 use refit_core::rawlog::export_bug_report;
 use refit_core::settings::RefitSettings;
-use refit_core::storage::RefitStore;
+use refit_core::storage::{notify_daemon_snapshot_updated, RefitStore};
 use refit_core::themes::{decode_op_id, ActiveThemeStatus, ThemeUpdateOp};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -987,10 +987,38 @@ fn spawn_single_or_batch_update(
     if items.is_empty() {
         return;
     }
+    let requested_ids: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
     let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
     std::thread::spawn(move || {
         let tx_c = tx.clone();
-        match execute_updates_streaming("gui", &items, true, |_prov, chunk| {
+        // Pre-check: always perform a fresh verification scan right before updating
+        let _ = tx_c.send(StreamMsg::Chunk(
+            "=== [refit] Güncelleme öncesi son denetim yapılıyor… ===\n".to_string(),
+        ));
+        let pre_snap = scan_all(&HashMap::new());
+        if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+            let _ = store.save_snapshot(&pre_snap);
+            notify_daemon_snapshot_updated();
+        }
+        let verified_items: Vec<UpdateItem> = pre_snap
+            .items
+            .into_iter()
+            .filter(|i| !i.held && requested_ids.contains(&i.id))
+            .collect();
+
+        if verified_items.is_empty() {
+            let _ = tx_c.send(StreamMsg::Chunk(
+                "=== [refit] Son denetimde bekleyen güncelleme kalmadı (sistem zaten güncel). ===\n".to_string(),
+            ));
+            let _ = tx.send(StreamMsg::Done {
+                status: "already_up_to_date".to_string(),
+                self_healed: 0,
+                diag_summary: None,
+            });
+            return;
+        }
+
+        match execute_updates_streaming("gui", &verified_items, true, |_prov, chunk| {
             let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
         }) {
             Ok(m) => {
@@ -1584,7 +1612,8 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         .css_classes(["pill"])
         .build();
     let update_btn = gtk::Button::builder()
-        .label("Seçilenleri Güncelle")
+        .label("Denetle ve Güncelle")
+        .tooltip_text("Önce son kez denetler, seçili güncellemeleri uygular ve sonucu tekrar doğrular")
         .css_classes(["suggested-action", "pill"])
         .build();
     bottom_bar.append(&summary_lbl);
@@ -1685,7 +1714,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                         } => {
                             state.borrow_mut().applying = false;
                             progress_box.set_visible(false);
-                            update_btn.set_label("Seçilenleri Güncelle");
+                            update_btn.set_label("Denetle ve Güncelle");
                             update_btn.set_sensitive(true);
 
                             if let Some(diag) = diag_summary {
@@ -1699,7 +1728,11 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                                 String::new()
                             };
 
-                            if status == "success" {
+                            if status == "already_up_to_date" {
+                                toast_overlay.add_toast(adw::Toast::new(
+                                    "Sistem zaten güncel — bekleyen güncelleme kalmadı",
+                                ));
+                            } else if status == "success" {
                                 toast_overlay.add_toast(adw::Toast::new(&format!("İşlem başarıyla tamamlandı{heal_note}")));
                             } else if status == "partial" {
                                 toast_overlay.add_toast(adw::Toast::new(&format!(
@@ -1718,9 +1751,12 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                         StreamMsg::Error(err) => {
                             state.borrow_mut().applying = false;
                             progress_box.set_visible(false);
-                            update_btn.set_label("Seçilenleri Güncelle");
+                            update_btn.set_label("Denetle ve Güncelle");
                             update_btn.set_sensitive(true);
                             toast_overlay.add_toast(adw::Toast::new(&format!("Hata: {err}")));
+                            if let Some(ref tr) = *tr_slot.borrow() {
+                                tr();
+                            }
                             return glib::ControlFlow::Break;
                         }
                     }
@@ -1819,10 +1855,10 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 .build();
             if item.selectable {
                 let single_btn = gtk::Button::builder()
-                    .label("Bunu Güncelle")
+                    .label("Denetle ve Güncelle")
                     .hexpand(true)
                     .css_classes(["suggested-action", "pill"])
-                    .tooltip_text("Diğer paketlere dokunmadan yalnızca bu bileşeni güncelle")
+                    .tooltip_text("Önce son kez denetler, ardından yalnızca bu bileşeni günceller ve doğrular")
                     .sensitive(!state.borrow().applying && !item.held)
                     .build();
                 let item_clone = item.clone();
@@ -2431,7 +2467,8 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                         );
                         r.add_prefix(&build_icon(&t_item.icon_name, 26));
                         let apply_one_btn = gtk::Button::builder()
-                            .label("Şimdi Güncelle")
+                            .label("Denetle ve Güncelle")
+                            .tooltip_text("Önce son kez denetler, ardından günceller ve sonucu doğrular")
                             .valign(gtk::Align::Center)
                             .css_classes(["suggested-action", "pill"])
                             .sensitive(!st.applying)
@@ -2537,7 +2574,8 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                         if let Some(ref uid) = th.update_item_id {
                             if let Some(matched_item) = snap.items.iter().find(|i| &i.id == uid).cloned() {
                                 let upd_now = gtk::Button::builder()
-                                    .label("Güncelle")
+                                    .label("Denetle ve Güncelle")
+                                    .tooltip_text("Önce son kez denetler, ardından günceller ve sonucu doğrular")
                                     .valign(gtk::Align::Center)
                                     .css_classes(["suggested-action", "pill"])
                                     .sensitive(!st.applying)
@@ -3591,6 +3629,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 let snap = scan_all(&HashMap::new());
                 if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
                     let _ = store.save_snapshot(&snap);
+                    notify_daemon_snapshot_updated();
                 }
                 let _ = tx.send(snap);
             });

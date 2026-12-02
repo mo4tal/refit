@@ -15,6 +15,7 @@ const MANAGER_XML = `
     <method name="CheckUpdates">
       <arg type="b" name="force" direction="in"/>
     </method>
+    <method name="ReloadSnapshot"/>
     <method name="GetSnapshot">
       <arg type="s" name="json" direction="out"/>
     </method>

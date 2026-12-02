@@ -2,9 +2,40 @@
 // SQLite WAL Cache & Run History Store (`~/.cache/refit/refit.db`)
 
 use crate::model::{RunManifest, UpdateSnapshot};
+use crate::preflight::find_in_path;
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Non-blockingly notifies a running `refitd` session daemon (`dev.mo4tal.Refit`)
+/// that SQLite holds a fresh snapshot, so the GNOME Shell top bar & Quick Settings
+/// indicator immediately clear stale update counts after GUI/TUI scans or updates.
+pub fn notify_daemon_snapshot_updated() {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        return;
+    }
+    let Some(gdbus) = find_in_path("gdbus") else {
+        return;
+    };
+    let _ = Command::new(gdbus)
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "2",
+            "--dest",
+            "dev.mo4tal.Refit",
+            "--object-path",
+            "/dev/mo4tal/Refit",
+            "--method",
+            "dev.mo4tal.Refit.Manager1.ReloadSnapshot",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
 
 pub struct RefitStore {
     conn: Connection,

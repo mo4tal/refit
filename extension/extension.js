@@ -126,10 +126,15 @@ export default class RefitExtension extends Extension {
 
     _mountIndicator() {
         this._unmountIndicator();
+        const onExternalExit = () => {
+            if (!this._state || this._cancellable?.is_cancelled())
+                return;
+            this._runCheck(true);
+        };
         const actions = {
             onSilent: () => this._startSilent(),
-            onGui: () => launchGuiUpdate(this._companion, () => this.openPreferences()),
-            onTerminal: () => launchTerminalUpdate(this._settings, this._companion),
+            onGui: () => launchGuiUpdate(this._companion, () => this.openPreferences(), onExternalExit),
+            onTerminal: () => launchTerminalUpdate(this._settings, this._companion, onExternalExit),
             onRefresh: () => this._runCheck(true),
             onPrefs: () => this.openPreferences(),
             onReboot: () => this._requestReboot(),
@@ -255,10 +260,15 @@ export default class RefitExtension extends Extension {
             body = `${_('System, apps, and tools ready to update')}${sizeStr}`;
         }
 
+        const onExternalExit = () => {
+            if (!this._state || this._cancellable?.is_cancelled())
+                return;
+            this._runCheck(true);
+        };
         this._sendNotification(title, body, [
-            { label: _('Update in Background'), cb: () => this._startSilent() },
-            { label: _('Open Refit'), cb: () => launchGuiUpdate(this._companion, () => this.openPreferences()) },
-            { label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion) },
+            { label: _('Check & Update'), cb: () => this._startSilent() },
+            { label: _('Open Refit'), cb: () => launchGuiUpdate(this._companion, () => this.openPreferences(), onExternalExit) },
+            { label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion, onExternalExit) },
         ]);
     }
 
@@ -270,27 +280,72 @@ export default class RefitExtension extends Extension {
         this._refreshUi();
 
         try {
+            // Re-probe companion so we never miss a running daemon
+            const hasCompanion = await this._companion.probe();
+            if (!this._state || this._cancellable.is_cancelled())
+                return;
+            this._state.companionAvailable = hasCompanion;
+
+            // Standalone pre-check: always verify current updates before running any update action
+            if (!hasCompanion) {
+                const pre = await scanStandalone(this._settings, this._metadata, this._cancellable);
+                if (!this._state || this._cancellable.is_cancelled())
+                    return;
+                this._state.items = pre.items;
+                this._state.errors = pre.errors;
+                this._state.hasCheckedOnce = true;
+                this._state.rebootRequired = checkRebootRequired();
+                this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+                this._refreshUi();
+
+                if (pre.items.filter(i => !i.held).length === 0) {
+                    this._sendNotification(
+                        _('Already up to date'),
+                        _('All packages were already up to date.'),
+                        []
+                    );
+                    return;
+                }
+            }
+
             const res = await runSilentUpdate(this._state.items, this._companion, this._cancellable);
             if (!this._state || this._cancellable.is_cancelled())
                 return;
 
-            if (res.message === 'companion_started')
+            if (res.message === 'companion_started') {
+                await this._syncFromCompanion(false);
                 return;
+            }
+
+            // Standalone post-check: always re-verify after update so top bar & quick menu stay synchronized
+            const post = await scanStandalone(this._settings, this._metadata, this._cancellable);
+            if (!this._state || this._cancellable.is_cancelled())
+                return;
+            this._state.items = post.items;
+            this._state.errors = post.errors;
+            this._state.hasCheckedOnce = true;
+            this._state.rebootRequired = Boolean(res.rebootRequired) || checkRebootRequired();
+            this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+            this._refreshUi();
 
             if (res.needsTerminal) {
+                const onTermExit = () => {
+                    if (!this._state || this._cancellable?.is_cancelled())
+                        return;
+                    this._runCheck(true);
+                };
                 this._sendNotification(
                     _('Terminal needed for system packages'),
                     _('Install Refit Companion for full silent updates, or continue in Terminal.'),
-                    [{ label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion) }]
+                    [{ label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion, onTermExit) }]
                 );
             } else {
-                this._state.rebootRequired = res.rebootRequired;
-                const actions = res.rebootRequired
+                const actions = this._state.rebootRequired
                     ? [{ label: _('Restart Now'), cb: () => this._requestReboot() }]
                     : [];
                 this._sendNotification(
                     _('Updates completed'),
-                    res.rebootRequired ? _('A restart is required to finish applying updates.') : _('All selected updates finished cleanly.'),
+                    this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('All selected updates finished cleanly.'),
                     actions
                 );
             }
@@ -309,15 +364,25 @@ export default class RefitExtension extends Extension {
         if (!this._state)
             return;
         this._state.updating = false;
-        this._state.rebootRequired = Boolean(info.rebootRequired);
+        this._state.rebootRequired = Boolean(info.rebootRequired) || checkRebootRequired();
         this._refreshUi();
+        this._syncFromCompanion(false);
 
-        const actions = info.rebootRequired
+        if (info.status === 'already_up_to_date') {
+            this._sendNotification(
+                _('Already up to date'),
+                _('All packages were already up to date.'),
+                []
+            );
+            return;
+        }
+
+        const actions = this._state.rebootRequired
             ? [{ label: _('Restart Now'), cb: () => this._requestReboot() }]
             : [];
         this._sendNotification(
             info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
-            info.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
+            this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
             actions
         );
     }

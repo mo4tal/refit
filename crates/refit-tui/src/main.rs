@@ -19,7 +19,7 @@ use refit_core::model::{PreflightReport, UpdateItem, UpdateSnapshot, Urgency, Ve
 use refit_core::naming::diff_versions;
 use refit_core::providers::scan_all;
 use refit_core::settings::RefitSettings;
-use refit_core::storage::RefitStore;
+use refit_core::storage::{notify_daemon_snapshot_updated, RefitStore};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::mpsc::{self, Receiver};
@@ -168,7 +168,7 @@ impl App {
             active_stage: String::new(),
             spinner_tick: 0,
             bg_rx: None,
-            status_msg: "↑/↓ Gezin · Space Seç/Aç-Kapat · u Toplu Güncelle · U Tekil · p Atla · 1..8 Sekme · ? Yardım · q Çık".into(),
+            status_msg: "↑/↓ Gezin · Space Seç/Aç-Kapat · u Denetle ve Güncelle · U Tekil · p Atla · 1..8 Sekme · ? Yardım · q Çık".into(),
             raw_log_buf: "[refit-tui] Canlı ham çıktı, 42 paket yöneticisi ve 28 sistem uyumu kuralı hazır.\n".into(),
             theme: Theme::detect(),
             last_list_area: Rect::default(),
@@ -381,10 +381,14 @@ impl App {
                     } else {
                         String::new()
                     };
-                    self.status_msg = format!(
-                        "Tamamlandı: {status}{heal_note} · {} bekleyen güncelleme (l ile listeye dön)",
-                        self.snapshot.items.len()
-                    );
+                    self.status_msg = if status == "already_up_to_date" {
+                        "Sistem zaten güncel — son denetimde bekleyen güncelleme kalmadı (l ile listeye dön)".into()
+                    } else {
+                        format!(
+                            "Tamamlandı: {status}{heal_note} · {} bekleyen güncelleme (l ile listeye dön)",
+                            self.snapshot.items.len()
+                        )
+                    };
                     finished = true;
                 }
                 BgEvent::Error(e) => {
@@ -980,7 +984,7 @@ fn draw_detail_pane(f: &mut Frame, area: Rect, app: &App) {
     } else {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
-            "Space Seç/Bırak · U Bunu Güncelle · p Atla",
+            "Space Seç/Bırak · U Denetle ve Güncelle · p Atla",
             Style::default().fg(app.theme.muted),
         )));
     }
@@ -1194,6 +1198,10 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                                     }) {
                                         Ok(m) => {
                                             let fresh_snapshot = scan_all(&HashMap::new());
+                                            if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                                                let _ = store.save_snapshot(&fresh_snapshot);
+                                                notify_daemon_snapshot_updated();
+                                            }
                                             let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
                                             let _ = tx.send(BgEvent::Finished {
                                                 status: m.status,
@@ -1275,13 +1283,42 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                             app.bg_rx = Some(rx);
                             std::thread::spawn(move || {
                                 let tx_c = tx.clone();
-                                match execute_updates_streaming("tui", &[item], true, |_prov, chunk| {
+                                let target_id = item.id.clone();
+                                let _ = tx_c.send(BgEvent::Chunk(
+                                    "=== [refit] Güncelleme öncesi son denetim yapılıyor… ===\n".to_string(),
+                                ));
+                                let pre_snap = scan_all(&HashMap::new());
+                                if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                                    let _ = store.save_snapshot(&pre_snap);
+                                    notify_daemon_snapshot_updated();
+                                }
+                                let verified: Vec<UpdateItem> = pre_snap
+                                    .items
+                                    .iter()
+                                    .filter(|i| !i.held && i.id == target_id)
+                                    .cloned()
+                                    .collect();
+                                if verified.is_empty() {
+                                    let _ = tx_c.send(BgEvent::Chunk(
+                                        "=== [refit] Son denetimde bu paket zaten güncel görünüyor. ===\n".to_string(),
+                                    ));
+                                    let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
+                                    let _ = tx.send(BgEvent::Finished {
+                                        status: "already_up_to_date".to_string(),
+                                        self_healed: 0,
+                                        fresh_snapshot: pre_snap,
+                                        fresh_checkpoints,
+                                    });
+                                    return;
+                                }
+                                match execute_updates_streaming("tui", &verified, true, |_prov, chunk| {
                                     let _ = tx_c.send(BgEvent::Chunk(chunk.to_string()));
                                 }) {
                                     Ok(m) => {
                                         let fresh_snapshot = scan_all(&HashMap::new());
                                         if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
                                             let _ = store.save_snapshot(&fresh_snapshot);
+                                            notify_daemon_snapshot_updated();
                                         }
                                         let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
                                         let _ = tx.send(BgEvent::Finished {
@@ -1292,6 +1329,11 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                                         });
                                     }
                                     Err(e) => {
+                                        let fresh_snapshot = scan_all(&HashMap::new());
+                                        if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                                            let _ = store.save_snapshot(&fresh_snapshot);
+                                            notify_daemon_snapshot_updated();
+                                        }
                                         let _ = tx.send(BgEvent::Error(e.to_string()));
                                     }
                                 }
@@ -1299,14 +1341,14 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                         }
                     }
                     KeyCode::Char('u') if !app.applying => {
-                        let selected: Vec<UpdateItem> = app
+                        let selected_ids: HashSet<String> = app
                             .snapshot
                             .items
                             .iter()
                             .filter(|i| !i.held && !app.unchecked_ids.contains(&i.id))
-                            .cloned()
+                            .map(|i| i.id.clone())
                             .collect();
-                        if selected.is_empty() {
+                        if selected_ids.is_empty() {
                             app.status_msg = "Güncellenecek seçili paket yok.".into();
                             continue;
                         }
@@ -1317,13 +1359,41 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                         app.bg_rx = Some(rx);
                         std::thread::spawn(move || {
                             let tx_c = tx.clone();
-                            match execute_updates_streaming("tui", &selected, true, |_prov, chunk| {
+                            let _ = tx_c.send(BgEvent::Chunk(
+                                "=== [refit] Güncelleme öncesi son denetim yapılıyor… ===\n".to_string(),
+                            ));
+                            let pre_snap = scan_all(&HashMap::new());
+                            if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                                let _ = store.save_snapshot(&pre_snap);
+                                notify_daemon_snapshot_updated();
+                            }
+                            let verified: Vec<UpdateItem> = pre_snap
+                                .items
+                                .iter()
+                                .filter(|i| !i.held && selected_ids.contains(&i.id))
+                                .cloned()
+                                .collect();
+                            if verified.is_empty() {
+                                let _ = tx_c.send(BgEvent::Chunk(
+                                    "=== [refit] Son denetimde bekleyen güncelleme kalmadı (sistem zaten güncel). ===\n".to_string(),
+                                ));
+                                let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
+                                let _ = tx.send(BgEvent::Finished {
+                                    status: "already_up_to_date".to_string(),
+                                    self_healed: 0,
+                                    fresh_snapshot: pre_snap,
+                                    fresh_checkpoints,
+                                });
+                                return;
+                            }
+                            match execute_updates_streaming("tui", &verified, true, |_prov, chunk| {
                                 let _ = tx_c.send(BgEvent::Chunk(chunk.to_string()));
                             }) {
                                 Ok(m) => {
                                     let fresh_snapshot = scan_all(&HashMap::new());
                                     if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
                                         let _ = store.save_snapshot(&fresh_snapshot);
+                                        notify_daemon_snapshot_updated();
                                     }
                                     let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
                                     let _ = tx.send(BgEvent::Finished {
@@ -1334,6 +1404,11 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                                     });
                                 }
                                 Err(e) => {
+                                    let fresh_snapshot = scan_all(&HashMap::new());
+                                    if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                                        let _ = store.save_snapshot(&fresh_snapshot);
+                                        notify_daemon_snapshot_updated();
+                                    }
                                     let _ = tx.send(BgEvent::Error(e.to_string()));
                                 }
                             }
@@ -1374,6 +1449,7 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                         let snap = scan_all(&HashMap::new());
                         if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
                             let _ = store.save_snapshot(&snap);
+                            notify_daemon_snapshot_updated();
                         }
                         app.checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
                         app.status_msg = format!(

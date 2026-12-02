@@ -722,3 +722,15 @@ msgstr "Refit, tek başına bir GNOME uzantısı olarak hemen çalışır. Yerel
 
 msgid "Built-in Extension Mode — install Refit Companion to enable Full Engine"
 msgstr "Yerleşik Uzantı Modu — Tam Motor için Refit Companion kurun"
+
+msgid "Check & Update"
+msgstr "Denetle ve Güncelle"
+
+msgid "Checking & Updating…"
+msgstr "Denetleniyor ve Güncelleniyor…"
+
+msgid "Already up to date"
+msgstr "Sistem zaten güncel"
+
+msgid "All packages were already up to date."
+msgstr "Son denetimde tüm paketlerin zaten güncel olduğu doğrulandı."
