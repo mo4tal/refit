@@ -27,11 +27,17 @@
     opacity: 0.55;
 }
 
-/* --- Host PopupMenuItem (strip extra shell menu padding so inner card fits edge-to-edge) --- */
-.refit-menu-host {
+/* --- Host PopupMenuItem (strip extra shell menu padding & hover so inner controls never double-highlight) --- */
+.refit-menu-host,
+.refit-menu-host:hover,
+.refit-menu-host:focus,
+.refit-menu-host:active,
+.refit-menu-host:selected {
     padding: 0;
     margin: 0;
     background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
 }
 
 /* --- Popover Root Containers (Adaptive: Top Bar vs Quick Settings) --- */

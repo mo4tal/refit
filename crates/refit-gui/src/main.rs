@@ -112,15 +112,42 @@ const APP_CSS: &str = r#"
     background-color: alpha(@warning_bg_color, 0.12);
     border: 1px solid alpha(@warning_bg_color, 0.25);
 }
-.refit-overview-card {
+flowbox.refit-clean-flow > flowboxchild,
+flowbox.refit-clean-flow > flowboxchild:hover,
+flowbox.refit-clean-flow > flowboxchild:active,
+flowbox.refit-clean-flow > flowboxchild:hover:active,
+flowbox.refit-clean-flow > flowboxchild:focus,
+flowbox.refit-clean-flow > flowboxchild:focus-visible,
+flowbox.refit-clean-flow > flowboxchild:selected,
+flowbox.refit-clean-flow > flowboxchild:drop(active) {
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    min-height: 0;
+}
+button.refit-overview-card {
     border-radius: 14px;
     padding: 12px 14px;
+    background-image: none;
     background-color: alpha(currentColor, 0.04);
     border: 1px solid alpha(currentColor, 0.09);
+    box-shadow: none;
+    transition: background-color 140ms ease, border-color 140ms ease;
 }
-.refit-overview-card:hover {
+button.refit-overview-card:hover {
     background-color: alpha(@accent_bg_color, 0.10);
-    border-color: alpha(@accent_bg_color, 0.28);
+    border-color: alpha(@accent_bg_color, 0.30);
+}
+button.refit-overview-card:active {
+    background-color: alpha(@accent_bg_color, 0.16);
+    border-color: alpha(@accent_bg_color, 0.40);
 }
 .refit-detail-hero {
     border-radius: 16px;
@@ -456,8 +483,16 @@ fn detail_kv_row(key: &str, value: &str) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder()
         .activatable(false)
         .selectable(false)
+        .focusable(false)
         .child(&vbox)
         .build()
+}
+
+fn insert_clean_flow_child(flow: &gtk::FlowBox, child: &impl IsA<gtk::Widget>) {
+    flow.insert(child, -1);
+    if let Some(fc) = child.parent().and_downcast::<gtk::FlowBoxChild>() {
+        fc.set_focusable(false);
+    }
 }
 
 /// Explains the exact kernel mismatch when `reboot_required` is true (zero guesswork).
@@ -1771,14 +1806,16 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 hero.append(&lock_box);
             }
 
-            // Action Buttons inside Detail Hero (FlowBox wraps gracefully at any panel width!)
+            // Action Buttons inside Detail Hero (FlowBox wraps gracefully without FlowBoxChild ghost frames!)
             let act_flow = gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
+                .activate_on_single_click(false)
                 .max_children_per_line(2)
                 .min_children_per_line(1)
                 .column_spacing(8)
                 .row_spacing(6)
                 .margin_top(4)
+                .css_classes(["refit-clean-flow"])
                 .build();
             if item.selectable {
                 let single_btn = gtk::Button::builder()
@@ -1793,7 +1830,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 single_btn.connect_clicked(move |_| {
                     spawn_single_or_batch_update(vec![item_clone.clone()], &poller_c, "Tekil Güncelleniyor…");
                 });
-                act_flow.insert(&single_btn, -1);
+                insert_clean_flow_child(&act_flow, &single_btn);
             }
 
             let is_pinned = state.borrow().settings.pinned_package_ids.contains(&item.id);
@@ -1834,7 +1871,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                     }
                 });
             }
-            act_flow.insert(&pin_btn, -1);
+            insert_clean_flow_child(&act_flow, &pin_btn);
             hero.append(&act_flow);
             detail_box.append(&hero);
 
@@ -3186,7 +3223,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                                 diag_txt
                             ),
                         );
-                        row.set_activatable(true);
+                        row.set_activatable(false);
                         row.add_suffix(&make_pill(st_lbl, st_cls));
 
                         let view_btn = gtk::Button::builder()
@@ -3241,11 +3278,13 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             if st.category == Category::All {
                 let flow = gtk::FlowBox::builder()
                     .selection_mode(gtk::SelectionMode::None)
+                    .activate_on_single_click(false)
                     .max_children_per_line(4)
                     .min_children_per_line(1)
                     .column_spacing(10)
                     .row_spacing(10)
                     .homogeneous(true)
+                    .css_classes(["refit-clean-flow"])
                     .build();
 
                 let active_icon_name = snap
@@ -3324,7 +3363,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
 
                 for (ic, head, sub, target_idx) in cards {
                     let btn = gtk::Button::builder()
-                        .css_classes(["flat", "refit-overview-card"])
+                        .css_classes(["refit-overview-card"])
                         .build();
                     let vbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
                     let htop = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -3354,7 +3393,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                             sb_c.select_row(Some(&r));
                         }
                     });
-                    flow.insert(&btn, -1);
+                    insert_clean_flow_child(&flow, &btn);
                 }
                 overview_strip_box.append(&flow);
             }
