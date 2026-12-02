@@ -21,6 +21,9 @@ install-companion-user:
 	printf '[D-BUS Service]\nName=dev.mo4tal.Refit\nExec=%s/.local/bin/refitd\n' "$(HOME)" > "$(HOME)/.local/share/dbus-1/services/dev.mo4tal.Refit.service"
 	rm -f "$(HOME)/.local/share/applications/dev.mo4tal.Refit.desktop"
 	install -Dm644 packaging/desktop/dev.mo4tal.Refit.Gui.desktop "$(HOME)/.local/share/applications/dev.mo4tal.Refit.Gui.desktop"
+	install -Dm644 packaging/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg "$(HOME)/.local/share/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg"
+	install -Dm644 packaging/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg "$(HOME)/.local/share/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg"
+	gtk-update-icon-cache -f -t "$(HOME)/.local/share/icons/hicolor" || true
 	update-desktop-database "$(HOME)/.local/share/applications" || true
 
 install-extension: pack-ego
@@ -34,6 +37,9 @@ uninstall:
 	rm -f "$(HOME)/.local/bin/refitd" "$(HOME)/.local/bin/refit-gui" "$(HOME)/.local/bin/refit-tui"
 	rm -f "$(HOME)/.local/share/dbus-1/services/dev.mo4tal.Refit.service"
 	rm -f "$(HOME)/.local/share/applications/dev.mo4tal.Refit.Gui.desktop"
+	rm -f "$(HOME)/.local/share/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg"
+	rm -f "$(HOME)/.local/share/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg"
+	gtk-update-icon-cache -f -t "$(HOME)/.local/share/icons/hicolor" || true
 	gnome-extensions uninstall "$(UUID)" || true
 
 verify-all: all pack-ego

@@ -16,14 +16,21 @@ const KNOWN_LOCKS: &[(&str, &str)] = &[
     ("/var/run/zypp.pid", "zypper"),
 ];
 
-pub fn free_bytes_on(path: &Path) -> Option<u64> {
+pub fn disk_space_on(path: &Path) -> Option<(u64, u64)> {
     let cpath = CString::new(path.to_str()?).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
     if rc != 0 {
         return None;
     }
-    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    let frsize = stat.f_frsize as u64;
+    let free = (stat.f_bavail as u64).saturating_mul(frsize);
+    let total = (stat.f_blocks as u64).saturating_mul(frsize);
+    Some((free, total))
+}
+
+pub fn free_bytes_on(path: &Path) -> Option<u64> {
+    disk_space_on(path).map(|(free, _)| free)
 }
 
 pub fn check_low_battery() -> bool {
@@ -293,12 +300,14 @@ pub fn run_cmd_timeout(
 }
 
 pub fn run_preflight() -> PreflightReport {
-    let root_free = free_bytes_on(Path::new("/")).unwrap_or(u64::MAX);
-    let boot_free = if Path::new("/boot").is_dir() {
-        free_bytes_on(Path::new("/boot"))
+    let (root_free, root_total) = disk_space_on(Path::new("/")).unwrap_or((u64::MAX, 0));
+    let boot_space = if Path::new("/boot").is_dir() {
+        disk_space_on(Path::new("/boot"))
     } else {
         None
     };
+    let boot_free = boot_space.map(|(f, _)| f);
+    let boot_total = boot_space.map(|(_, t)| t);
     let low_battery_warning = check_low_battery();
     let active_locks = detect_active_locks();
     let snapshot_tool = detect_snapshot_tool();
@@ -310,26 +319,28 @@ pub fn run_preflight() -> PreflightReport {
 
     if root_free < MIN_ROOT_FREE_BYTES {
         ok = false;
-        warnings.push(format!("Low disk space on /: {} MiB free", root_free / (1024 * 1024)));
+        warnings.push(format!("Kök diskte (/) boş alan az: {} MiB kaldı", root_free / (1024 * 1024)));
     }
     if let Some(bf) = boot_free {
         if bf < MIN_BOOT_FREE_BYTES {
             ok = false;
-            warnings.push(format!("Low disk space on /boot: {} MiB free", bf / (1024 * 1024)));
+            warnings.push(format!("Önyükleme (/boot) alanında yer az: {} MiB kaldı", bf / (1024 * 1024)));
         }
     }
     if !active_locks.is_empty() {
         ok = false;
-        warnings.push(format!("Active package manager lock: {}", active_locks.join(", ")));
+        warnings.push(format!("Başka bir paket yöneticisi çalışıyor: {}", active_locks.join(", ")));
     }
     if low_battery_warning {
-        warnings.push("Battery below 25% without AC power — plug in before firmware/kernel updates".to_string());
+        warnings.push("Pil %25 altında ve şarjda değil — donanım/çekirdek güncellemesi öncesi şarja takın".to_string());
     }
 
     PreflightReport {
         ok,
         root_free_bytes: root_free,
+        root_total_bytes: root_total,
         boot_free_bytes: boot_free,
+        boot_total_bytes: boot_total,
         low_battery_warning,
         active_locks,
         snapshot_tool,

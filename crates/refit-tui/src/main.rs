@@ -52,13 +52,13 @@ impl Category {
     fn label(self) -> &'static str {
         match self {
             Self::All => "Tümü",
-            Self::Hardware => "Kritik",
+            Self::Hardware => "Donanım",
             Self::System => "Sistem",
             Self::Applications => "Uygulama",
             Self::Developer => "Geliştirici",
-            Self::HarmonyAndDevices => "Donanım/Uyum",
-            Self::ProvidersCatalog => "Yöneticiler",
-            Self::Checkpoints => "Geri Dönüş",
+            Self::HarmonyAndDevices => "Sistem Uyumu",
+            Self::ProvidersCatalog => "Kaynaklar",
+            Self::Checkpoints => "Yedekler",
         }
     }
 
@@ -168,8 +168,8 @@ impl App {
             active_stage: String::new(),
             spinner_tick: 0,
             bg_rx: None,
-            status_msg: "j/k Gezin · Space Seç/Aç-Kapat · u Tümünü Güncelle · U Tekil Güncelle · p Sabitle · 1..8 · ? Yardım · q Çık".into(),
-            raw_log_buf: "[refit-tui] 4 KiB kesintisiz akış, 42 paket yöneticisi ve 28 sistem uyumu kuralı hazır.\n".into(),
+            status_msg: "↑/↓ Gezin · Space Seç/Aç-Kapat · u Toplu Güncelle · U Tekil · p Atla · 1..8 Sekme · ? Yardım · q Çık".into(),
+            raw_log_buf: "[refit-tui] Canlı ham çıktı, 42 paket yöneticisi ve 28 sistem uyumu kuralı hazır.\n".into(),
             theme: Theme::detect(),
             last_list_area: Rect::default(),
         }
@@ -276,19 +276,28 @@ impl App {
         self.checkpoints.get(idx)
     }
 
+    fn sorted_providers(&self) -> Vec<&refit_core::catalog::ProviderStatus> {
+        let mut list: Vec<_> = self.snapshot.provider_catalog.iter().collect();
+        list.sort_by_key(|p| (!p.detected, !p.enabled, p.name.as_str()));
+        list
+    }
+
     fn toggle_selected(&mut self) {
         if self.current_category() == Category::ProvidersCatalog {
             if let Some(idx) = self.list_state.selected() {
-                if let Some(p) = self.snapshot.provider_catalog.get(idx) {
-                    let pid = p.id.clone();
-                    let next = !p.enabled;
+                let target = self.sorted_providers().get(idx).map(|p| (p.id.clone(), p.name.clone(), p.detected, p.enabled));
+                if let Some((pid, pname, detected, enabled)) = target {
+                    if !detected {
+                        self.status_msg = format!("{pname} bu sistemde kurulu değil — kurulunca otomatik algılanır.");
+                        return;
+                    }
+                    let next = !enabled;
                     self.settings.set_provider_enabled(&pid, next);
                     let _ = self.settings.save();
                     self.snapshot.provider_catalog = probe_all_providers(&self.settings);
                     self.status_msg = format!(
-                        "{}: {} (yeniden taramak için r tuşuna basın)",
-                        pid,
-                        if next { "Etkinleştirildi" } else { "Devre dışı bırakıldı" }
+                        "{pname}: {} (yeniden taramak için r tuşuna basın)",
+                        if next { "Etkinleştirildi" } else { "Duraklatıldı" }
                     );
                 }
             }
@@ -297,7 +306,7 @@ impl App {
 
         if let Some(item) = self.selected_item() {
             if !item.selectable {
-                self.status_msg = "Sistem deposu paketleri partial-upgrade güvenliği için toplu güncellenir.".into();
+                self.status_msg = "Güvenlik kilidi: Sistem paketleri yarım güncellemeden kaçınmak için toplu (u) güncellenir.".into();
                 return;
             }
             let id = item.id.clone();
@@ -503,19 +512,25 @@ fn draw_ui(f: &mut Frame, app: &mut App) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(format!(" Refit · {total} güncelleme · {} ", format_bytes(dl_bytes))),
+                    .title(format!(" ◆ Refit · {total} güncelleme · {} ", format_bytes(dl_bytes))),
             )
             .select(app.cat_idx)
             .highlight_style(Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD));
         f.render_widget(tabs, vchunks[0]);
     } else {
+        let det_cnt = app.snapshot.provider_catalog.iter().filter(|p| p.detected).count();
         let header_text = if cols < 55 {
-            format!(" Refit | {total} pkt | {hw_count} HW")
+            format!(" ◆ Refit | {total} gnc | {hw_count} donanım")
         } else {
+            let snap_note = app
+                .snapshot
+                .preflight
+                .snapshot_tool
+                .as_deref()
+                .map(|t| format!(" · Yedek: {t}"))
+                .unwrap_or_default();
             format!(
-                " Refit · {total} güncelleme · {}/{} paket yöneticisi aktif · Disk /: {} boş",
-                app.snapshot.detected_providers.len(),
-                app.snapshot.provider_catalog.len(),
+                " ◆ Refit — Sistem Güncelleyici · {total} güncelleme · {det_cnt} kurulu kaynak{snap_note} · Disk /: {} boş",
                 format_bytes(app.snapshot.preflight.root_free_bytes)
             )
         };
@@ -551,9 +566,9 @@ fn draw_ui(f: &mut Frame, app: &mut App) {
         let hchunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Length(26),
-                Constraint::Percentage(46),
-                Constraint::Min(32),
+                Constraint::Length(28),
+                Constraint::Percentage(45),
+                Constraint::Min(34),
             ])
             .split(body);
         draw_sidebar(f, hchunks[0], app);
@@ -592,19 +607,25 @@ fn draw_ui(f: &mut Frame, app: &mut App) {
             f.render_widget(msg, popup);
         }
     } else if app.show_help && cols >= 44 && rows >= 12 {
-        let popup = centered_rect(78, 72, area);
+        let popup = centered_rect(80, 76, area);
         f.render_widget(Clear, popup);
         let help = Paragraph::new(vec![
-            Line::from("j/k veya ↑/↓  : Öğeler arasında gezin (fare destekli)"),
-            Line::from("Space         : Paket işaretle VEYA Yöneticiler sekmesinde sağlayıcı aç/kapat"),
-            Line::from("u / U         : u = Tüm seçili güncellemeleri uygula · U = Yalnızca seçili öğeyi güncelle"),
-            Line::from("p             : Seçili paketi Sabitle / Atla (Hold) veya sabitlemeyi kaldır"),
-            Line::from("1..8          : Sekmeler (6: Donanım/Uyum, 7: 42 Yönetici, 8: Geri Dönüş)"),
-            Line::from("R             : Seçili geri dönüş noktasına geri dön"),
-            Line::from("/             : Anlık paket araması (Esc iptal)"),
-            Line::from("l / r / q     : Ham Log / Yeniden Tara / Çıkış"),
+            Line::from(Span::styled("Gezinme ve Seçim", Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD))),
+            Line::from("  j/k veya ↑/↓  : Liste öğeleri arasında gezin (fare tekerleği destekli)"),
+            Line::from("  1..8          : Bölümler arası geçiş (6: Sistem Uyumu, 7: Kaynaklar, 8: Yedekler)"),
+            Line::from("  /             : Anlık paket veya kaynak araması (Esc iptal)"),
+            Line::from("  Space         : Paketi seç/bırak VEYA Kaynaklar sekmesinde kaynağı aç/kapat"),
+            Line::from(""),
+            Line::from(Span::styled("Güncelleme ve Geri Dönüş", Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD))),
+            Line::from("  u / U         : u = Tüm seçili güncellemeleri kur · U = Yalnızca seçili paketi kur"),
+            Line::from("  p             : Paketi sabitle (toplu güncellemede atlanır) veya geri aç"),
+            Line::from("  R             : Yedekler sekmesinde seçili geri dönüş noktasına dön"),
+            Line::from("  l / r / q     : Canlı Ham Çıktı / Yeniden Tara / Çıkış"),
+            Line::from(""),
+            Line::from(Span::styled("Liste İşaretleri", Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD))),
+            Line::from("  [x] Seçili   [ ] Bırakıldı   [=] Güvenlik kilidi (toplu sistem paketi)   [P] Atlanıyor"),
         ])
-        .block(Block::default().borders(Borders::ALL).title(" Kısayollar (? ile kapat) "))
+        .block(Block::default().borders(Borders::ALL).title(" Refit Yardım (? veya Esc ile kapat) "))
         .wrap(Wrap { trim: true });
         f.render_widget(help, popup);
     }
@@ -623,15 +644,38 @@ fn draw_ui(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
+    let split = if area.height >= 18 {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(10), Constraint::Length(8)])
+            .split(area)
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(4), Constraint::Length(0)])
+            .split(area)
+    };
+
     let items: Vec<ListItem> = CATEGORIES
         .iter()
         .enumerate()
         .map(|(idx, c)| {
-            let cnt = match *c {
-                Category::Checkpoints => app.checkpoints.len(),
-                Category::ProvidersCatalog => app.snapshot.provider_catalog.iter().filter(|p| p.detected).count(),
-                Category::HarmonyAndDevices => app.harmony_and_device_rows().len(),
-                _ => app.snapshot.items.iter().filter(|it| c.matches(it)).count(),
+            let cnt_str = match *c {
+                Category::Checkpoints => format!("{}", app.checkpoints.len()),
+                Category::ProvidersCatalog => {
+                    format!("{}", app.snapshot.provider_catalog.iter().filter(|p| p.detected).count())
+                }
+                Category::HarmonyAndDevices => {
+                    let hr = &app.snapshot.harmony_report;
+                    if hr.drift_count > 0 {
+                        format!("!{}", hr.drift_count)
+                    } else if hr.advisory_count > 0 {
+                        format!("~{}", hr.advisory_count)
+                    } else {
+                        "✓".into()
+                    }
+                }
+                _ => format!("{}", app.snapshot.items.iter().filter(|it| c.matches(it)).count()),
             };
             let style = if idx == app.cat_idx {
                 Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD)
@@ -639,35 +683,73 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
                 Style::default()
             };
             let prefix = if idx == app.cat_idx { "▸ " } else { "  " };
-            ListItem::new(format!("{prefix}{} ({cnt})", c.label())).style(style)
+            ListItem::new(format!("{prefix}{} {} ({cnt_str})", idx + 1, c.label())).style(style)
         })
         .collect();
     f.render_widget(
         List::new(items).block(Block::default().borders(Borders::ALL).title(" Bölümler (1..8) ")),
-        area,
+        split[0],
     );
+
+    if split[1].height >= 6 {
+        let pf = &app.snapshot.preflight;
+        let det = app.snapshot.provider_catalog.iter().filter(|p| p.detected).count();
+        let en = app.snapshot.provider_catalog.iter().filter(|p| p.detected && p.enabled).count();
+        let (st_text, st_col) = if !pf.ok {
+            ("● Engel Var", app.theme.error)
+        } else if pf.reboot_required || !pf.warnings.is_empty() {
+            ("● Dikkat", app.theme.warning)
+        } else {
+            ("● Sistem Hazır", app.theme.success)
+        };
+        let disk_bar = if pf.root_total_bytes > 0 && pf.root_free_bytes <= pf.root_total_bytes {
+            let used = pf.root_total_bytes.saturating_sub(pf.root_free_bytes);
+            let pct = ((used as f64 / pf.root_total_bytes as f64) * 100.0).round() as usize;
+            let filled = (pct * 10 / 100).min(10);
+            format!("[{}{}] %{pct}", "█".repeat(filled), "░".repeat(10 - filled))
+        } else {
+            format!("{} boş", format_bytes(pf.root_free_bytes))
+        };
+        let snap_lbl = match pf.snapshot_tool.as_deref() {
+            Some("snapper") => "Snapper hazır",
+            Some("timeshift") => "Timeshift hazır",
+            Some(other) => other,
+            None => "Uygulama yedeği",
+        };
+        let status_lines = vec![
+            Line::from(Span::styled(format!(" {st_text}"), Style::default().fg(st_col).add_modifier(Modifier::BOLD))),
+            Line::from(format!(" Disk /: {} boş", format_bytes(pf.root_free_bytes))),
+            Line::from(Span::styled(format!(" {disk_bar}"), Style::default().fg(app.theme.muted))),
+            Line::from(format!(" Yedek : {snap_lbl}")),
+            Line::from(format!(" Kaynak: {en}/{det} etkin")),
+        ];
+        f.render_widget(
+            Paragraph::new(status_lines).block(Block::default().borders(Borders::ALL).title(" Sistem Durumu ")),
+            split[1],
+        );
+    }
 }
 
 fn draw_center_list(f: &mut Frame, area: Rect, app: &mut App, total_cols: u16) {
     app.last_list_area = area;
     match app.current_category() {
         Category::ProvidersCatalog => {
-            let title = format!(" {} Paket Yöneticisi — Space ile Aç/Kapat ", app.snapshot.provider_catalog.len());
-            let items: Vec<ListItem> = app
-                .snapshot
-                .provider_catalog
-                .iter()
+            let sorted = app.sorted_providers();
+            let det = sorted.iter().filter(|p| p.detected).count();
+            let title = format!(" Kaynaklar ({det} kurulu / {} destek) — Space Aç/Kapat ", sorted.len());
+            let items: Vec<ListItem> = sorted
+                .into_iter()
                 .map(|p| {
-                    let sw = if p.enabled { "[AÇIK] " } else { "[KAPALI]" };
-                    let det = if p.detected { "Kurulu" } else { "Yok   " };
-                    let col = if p.detected && p.enabled {
-                        app.theme.success
+                    let (sw, det_lbl, col) = if !p.detected {
+                        ("[---]  ", "Kurulu değil", app.theme.muted)
+                    } else if p.enabled {
+                        ("[AÇIK] ", "Kurulu      ", app.theme.success)
                     } else {
-                        app.theme.muted
+                        ("[DURD] ", "Kurulu      ", app.theme.warning)
                     };
                     ListItem::new(Line::from(vec![
                         Span::styled(format!(" {sw} "), Style::default().fg(col).add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("({det}) "), Style::default().fg(col)),
+                        Span::styled(format!("({det_lbl}) "), Style::default().fg(col)),
                         Span::raw(p.name.clone()),
                     ]))
                 })
@@ -745,8 +827,10 @@ fn draw_center_list(f: &mut Frame, area: Rect, app: &mut App, total_cols: u16) {
     let items: Vec<ListItem> = filtered
         .iter()
         .map(|it| {
-            let check = if !it.selectable {
-                "[•] "
+            let check = if it.held {
+                "[P] "
+            } else if !it.selectable {
+                "[=] "
             } else if app.unchecked_ids.contains(&it.id) {
                 "[ ] "
             } else {
@@ -781,16 +865,25 @@ fn draw_detail_pane(f: &mut Frame, area: Rect, app: &App) {
     match app.current_category() {
         Category::ProvidersCatalog => {
             if let Some(idx) = app.list_state.selected() {
-                if let Some(p) = app.snapshot.provider_catalog.get(idx) {
+                if let Some(p) = app.sorted_providers().get(idx).copied() {
                     let lines = vec![
                         Line::from(Span::styled(p.name.clone(), Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD))),
                         Line::from(format!("Kimlik  : {}", p.id)),
                         Line::from(format!("Grup    : {}", p.kind.label_tr())),
-                        Line::from(format!("Durum   : {}", if p.detected { "Sistemde Kurulu" } else { "Kurulu Değil" })),
+                        Line::from(format!("Durum   : {}", if p.detected { "Bu sistemde kurulu" } else { "Kurulu değil" })),
                         Line::from(format!("Konum   : {}", p.location.as_deref().unwrap_or("—"))),
-                        Line::from(format!("Ayarlar : {}", p.config_path.as_deref().unwrap_or("—"))),
-                        Line::from(format!("Önbellek: {}", p.cache_path.as_deref().unwrap_or("—"))),
-                        Line::from(format!("Etkin   : {} (Space ile değiştir)", if p.enabled { "Evet" } else { "Hayır" })),
+                        Line::from(format!("Ayarlar : {}", p.config_path.as_deref().unwrap_or("Varsayılan"))),
+                        Line::from(format!("Önbellek: {}", p.cache_path.as_deref().unwrap_or("Varsayılan"))),
+                        Line::from(format!(
+                            "Tarama  : {}",
+                            if !p.detected {
+                                "Atlanıyor (sistemde yok)"
+                            } else if p.enabled {
+                                "Etkin (Space ile duraklat)"
+                            } else {
+                                "Duraklatıldı (Space ile aç)"
+                            }
+                        )),
                         Line::from(""),
                         Line::from(p.description.clone()),
                     ];
@@ -798,7 +891,7 @@ fn draw_detail_pane(f: &mut Frame, area: Rect, app: &App) {
                     return;
                 }
             }
-            f.render_widget(Paragraph::new("Yönetici seçin.").block(block), area);
+            f.render_widget(Paragraph::new("İncelemek için bir kaynak seçin.").block(block), area);
             return;
         }
         Category::HarmonyAndDevices => {
@@ -839,19 +932,58 @@ fn draw_detail_pane(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let Some(item) = app.selected_item() else {
-        f.render_widget(Paragraph::new("Paket seçin.").block(block), area);
+        f.render_widget(Paragraph::new("Ayrıntıları görmek için bir paket seçin.").block(block), area);
         return;
     };
 
-    let lines = vec![
+    let bump_tr = match item.version_bump {
+        VersionBump::Major => "Büyük Sürüm",
+        VersionBump::Minor => "Yeni Özellik",
+        VersionBump::Patch => "Hata Düzeltmesi",
+        VersionBump::Rebuild => "Yeniden Derleme",
+        VersionBump::Unknown => if item.provider == "desktop-themes" { "Görünüm Güncellemesi" } else { "Standart" },
+    };
+    let mut lines = vec![
         Line::from(Span::styled(item.display_name.clone(), Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD))),
-        Line::from(format!("{} · {}", item.raw_name, item.provider)),
+        Line::from(Span::styled(format!("{} · {}", item.provider, item.raw_name), Style::default().fg(app.theme.muted))),
         Line::from(""),
-        Line::from(format!("Sürüm : {} → {}", item.current_version, item.new_version)),
-        Line::from(format!("Boyut : {}", format_bytes(item.download_bytes))),
+        Line::from(format!("Sürüm   : {} → {}", item.current_version, item.new_version)),
+        Line::from(format!("Değişim : {bump_tr}")),
+        Line::from(format!("İndirme : {}", format_bytes(item.download_bytes))),
+        Line::from(format!(
+            "Yeniden : {}",
+            if item.requires_reboot { "Yeniden başlatma gerekir" } else { "Gerekmez" }
+        )),
+        Line::from(format!(
+            "Yedek   : {}",
+            if item.provider == "desktop-themes" {
+                "Otomatik .tar.zst yedeği"
+            } else {
+                "Otomatik geri dönüş noktası"
+            }
+        )),
         Line::from(""),
         Line::from(item.summary.clone()),
     ];
+    if item.held {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Durum: Sabitlendi (atlanan) — p ile geri açabilirsiniz.",
+            Style::default().fg(app.theme.warning),
+        )));
+    } else if !item.selectable {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Güvenlik kilidi [=]: Sistem kararlılığı için tek başına değil, u ile toplu güncellenir.",
+            Style::default().fg(app.theme.warning),
+        )));
+    } else {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Space Seç/Bırak · U Bunu Güncelle · p Atla",
+            Style::default().fg(app.theme.muted),
+        )));
+    }
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), area);
 }
 
@@ -918,7 +1050,9 @@ fn mock_snapshot() -> UpdateSnapshot {
         preflight: PreflightReport {
             ok: true,
             root_free_bytes: 148 * 1024 * 1024 * 1024,
+            root_total_bytes: 512 * 1024 * 1024 * 1024,
             boot_free_bytes: Some(1536 * 1024 * 1024),
+            boot_total_bytes: Some(2048 * 1024 * 1024),
             low_battery_warning: false,
             active_locks: Vec::new(),
             snapshot_tool: Some("snapper".into()),
@@ -1235,7 +1369,7 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                         app.clamp_selection();
                     }
                     KeyCode::Char('r') if !app.applying => {
-                        app.status_msg = "39 paket yöneticisi, donanım ve sistem uyumu taranıyor…".into();
+                        app.status_msg = "42 paket yöneticisi, donanım ve sistem uyumu taranıyor…".into();
                         terminal.draw(|f| draw_ui(f, app))?;
                         let snap = scan_all(&HashMap::new());
                         if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {

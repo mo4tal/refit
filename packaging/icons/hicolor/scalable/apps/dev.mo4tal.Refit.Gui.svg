@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#281e52"/>
+      <stop offset="52%" stop-color="#191636"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="64" cy="48" r="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7c3aed" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#38bdf8" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arcTop" x1="28" y1="30" x2="100" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="55%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="arcBot" x1="100" y1="98" x2="28" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="52%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="core" x1="64" y1="43" x2="64" y2="85" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#bae6fd"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="64" y1="12" x2="64" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.26"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35"/>
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#060814" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+
+  <!-- GNOME HIG base plate with subtle bottom bevel -->
+  <rect x="12" y="15" width="104" height="104" rx="25" fill="#090b16"/>
+  <rect x="12" y="11" width="104" height="104" rx="25" fill="url(#bg)"/>
+  <rect x="12" y="11" width="104" height="104" rx="25" fill="url(#glow)"/>
+  <rect x="13" y="12" width="102" height="102" rx="24" fill="none" stroke="url(#rim)" stroke-width="2"/>
+
+  <!-- Subtle precision orbit guide ring -->
+  <circle cx="64" cy="63" r="35" fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1.5"/>
+
+  <!-- Interlocking Refit Arcs -->
+  <g filter="url(#softShadow)">
+    <!-- Upper arc flowing clockwise with precision arrowhead at right -->
+    <path d="M 33.5 55.5 A 31.5 31.5 0 0 1 91.2 47.2"
+          fill="none" stroke="url(#arcTop)" stroke-width="9.5" stroke-linecap="round"/>
+    <path d="M 96.8 56.2 L 94.6 38.2 L 79.4 47.6 Z"
+          fill="#38bdf8" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round"/>
+
+    <!-- Lower arc flowing clockwise with precision arrowhead at left -->
+    <path d="M 94.5 70.5 A 31.5 31.5 0 0 1 36.8 78.8"
+          fill="none" stroke="url(#arcBot)" stroke-width="9.5" stroke-linecap="round"/>
+    <path d="M 31.2 69.8 L 33.4 87.8 L 48.6 78.4 Z"
+          fill="#a78bfa" stroke="#a78bfa" stroke-width="2" stroke-linejoin="round"/>
+
+    <!-- Precision Harmony Core (4-point diamond spark + crisp upward chevron) -->
+    <path d="M 64 44 L 74.5 63 L 64 82 L 53.5 63 Z"
+          fill="url(#core)"/>
+    <path d="M 64 53 L 69.2 63 L 64 73 L 58.8 63 Z"
+          fill="#221b47"/>
+  </g>
+</svg>

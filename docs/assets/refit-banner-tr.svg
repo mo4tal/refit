@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320">
+  <defs>
+    <linearGradient id="bannerBg" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1021"/>
+      <stop offset="48%" stop-color="#171232"/>
+      <stop offset="100%" stop-color="#0b1526"/>
+    </linearGradient>
+    <radialGradient id="halo1" cx="170" cy="160" r="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7c3aed" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0d1021" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="halo2" cx="1040" cy="110" r="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="65%" stop-color="#34d399" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0b1526" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="logoBg" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2b205a"/>
+      <stop offset="52%" stop-color="#1a1639"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="arcTop" x1="28" y1="30" x2="100" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c084fc"/>
+      <stop offset="55%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="arcBot" x1="100" y1="98" x2="28" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="52%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="core" x1="64" y1="43" x2="64" y2="85" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#bae6fd"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="248" y1="78" x2="480" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#ddd6fe"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#ffffff" stroke-opacity="0.03" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="318" rx="22" fill="url(#bannerBg)" stroke="#ffffff" stroke-opacity="0.11" stroke-width="2"/>
+  <rect x="2" y="2" width="1196" height="316" rx="21" fill="url(#grid)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="21" fill="url(#halo1)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="21" fill="url(#halo2)"/>
+
+  <g transform="translate(52, 76) scale(1.28)">
+    <rect x="12" y="15" width="104" height="104" rx="25" fill="#070914"/>
+    <rect x="12" y="11" width="104" height="104" rx="25" fill="url(#logoBg)" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.8"/>
+    <circle cx="64" cy="63" r="35" fill="none" stroke="#ffffff" stroke-opacity="0.07" stroke-width="1.5"/>
+    <path d="M 33.5 55.5 A 31.5 31.5 0 0 1 91.2 47.2" fill="none" stroke="url(#arcTop)" stroke-width="9.5" stroke-linecap="round"/>
+    <path d="M 96.8 56.2 L 94.6 38.2 L 79.4 47.6 Z" fill="#38bdf8" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M 94.5 70.5 A 31.5 31.5 0 0 1 36.8 78.8" fill="none" stroke="url(#arcBot)" stroke-width="9.5" stroke-linecap="round"/>
+    <path d="M 31.2 69.8 L 33.4 87.8 L 48.6 78.4 Z" fill="#a78bfa" stroke="#a78bfa" stroke-width="2" stroke-linejoin="round"/>
+    <path d="M 64 44 L 74.5 63 L 64 82 L 53.5 63 Z" fill="url(#core)"/>
+    <path d="M 64 53 L 69.2 63 L 64 73 L 58.8 63 Z" fill="#221b47"/>
+  </g>
+
+  <text x="248" y="124" fill="url(#titleGrad)" font-family="Inter, Adwaita Sans, Cantarell, Segoe UI, system-ui, sans-serif" font-size="64" font-weight="800" letter-spacing="-1.5">Refit</text>
+
+  <rect x="416" y="85" width="104" height="28" rx="14" fill="#7c3aed" fill-opacity="0.24" stroke="#a78bfa" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="468" y="103" fill="#ddd6fe" font-family="Inter, Adwaita Sans, Cantarell, system-ui, sans-serif" font-size="12" font-weight="700" text-anchor="middle">LINUX · RUST</text>
+
+  <text x="250" y="164" fill="#cbd5e1" font-family="Inter, Adwaita Sans, Cantarell, Segoe UI, system-ui, sans-serif" font-size="19.5" font-weight="500">Evrensel Linux Güncelleme İstasyonu, İkon &amp; İmleç Motoru,</text>
+  <text x="250" y="191" fill="#94a3b8" font-family="Inter, Adwaita Sans, Cantarell, Segoe UI, system-ui, sans-serif" font-size="17.5" font-weight="400">Donanım Telemetrisi ve Çok Katmanlı Sistem Uyumu Gözlemevi</text>
+
+  <g font-family="Inter, Adwaita Sans, Cantarell, system-ui, sans-serif" font-size="12" font-weight="600">
+    <rect x="250" y="218" width="166" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#a78bfa" stroke-opacity="0.35"/>
+    <circle cx="268" cy="235" r="4" fill="#a78bfa"/>
+    <text x="280" y="239" fill="#e2e8f0">42 Paket Yöneticisi</text>
+
+    <rect x="426" y="218" width="174" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#38bdf8" stroke-opacity="0.35"/>
+    <circle cx="444" cy="235" r="4" fill="#38bdf8"/>
+    <text x="456" y="239" fill="#e2e8f0">14px İmleç ve Temalar</text>
+
+    <rect x="610" y="218" width="146" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#34d399" stroke-opacity="0.35"/>
+    <circle cx="628" cy="235" r="4" fill="#34d399"/>
+    <text x="640" y="239" fill="#e2e8f0">28 Uyum Kuralı</text>
+
+    <rect x="766" y="218" width="168" height="34" rx="17" fill="#ffffff" fill-opacity="0.06" stroke="#f59e0b" stroke-opacity="0.35"/>
+    <circle cx="784" cy="235" r="4" fill="#f59e0b"/>
+    <text x="796" y="239" fill="#e2e8f0">Yedek ve Geri Dönüş</text>
+  </g>
+
+  <g transform="translate(958, 52)" font-family="Inter, Adwaita Sans, Cantarell, system-ui, sans-serif">
+    <rect x="0" y="0" width="204" height="216" rx="16" fill="#0b0f1e" fill-opacity="0.72" stroke="#ffffff" stroke-opacity="0.10"/>
+    <text x="18" y="28" fill="#94a3b8" font-size="11" font-weight="700" letter-spacing="1">ARAYÜZLER</text>
+
+    <rect x="14" y="42" width="176" height="34" rx="9" fill="#7c3aed" fill-opacity="0.18" stroke="#a78bfa" stroke-opacity="0.32"/>
+    <circle cx="30" cy="59" r="4" fill="#c084fc"/>
+    <text x="44" y="63" fill="#f1f5f9" font-size="12.5" font-weight="600">GNOME Shell 46–51</text>
+
+    <rect x="14" y="84" width="176" height="34" rx="9" fill="#38bdf8" fill-opacity="0.14" stroke="#38bdf8" stroke-opacity="0.30"/>
+    <circle cx="30" cy="101" r="4" fill="#38bdf8"/>
+    <text x="44" y="105" fill="#f1f5f9" font-size="12.5" font-weight="600">GTK4 + Libadwaita</text>
+
+    <rect x="14" y="126" width="176" height="34" rx="9" fill="#34d399" fill-opacity="0.14" stroke="#34d399" stroke-opacity="0.30"/>
+    <circle cx="30" cy="143" r="4" fill="#34d399"/>
+    <text x="44" y="147" fill="#f1f5f9" font-size="12.5" font-weight="600">Ratatui Terminal UI</text>
+
+    <rect x="14" y="168" width="176" height="32" rx="9" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="102" y="188" fill="#cbd5e1" font-size="11.5" font-weight="600" text-anchor="middle">İsteğe Bağlı refitd D-Bus</text>
+  </g>
+</svg>

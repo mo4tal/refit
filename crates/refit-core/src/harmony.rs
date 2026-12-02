@@ -317,7 +317,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         title: format!("GDM Giriş Ekranı ve Oturum Yenileme Hızı Senkronize ({hz_desc})"),
                         status: HarmonyStatus::VerifiedOk,
                         detail: format!(
-                            "`~/.config/monitors.xml` ile `{}` birebir eşleşiyor; oturum açılışında 60Hz→yüksek Hz modeset görüntü kesintisi oluşmaz.",
+                            "~/.config/monitors.xml ile {} birebir eşleşiyor; oturum açılışında 60Hz→yüksek Hz modeset görüntü kesintisi oluşmaz.",
                             gdm_mon_path.display()
                         ),
                         fix_id: None,
@@ -332,7 +332,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         title: format!("GDM Giriş Ekranı Yenileme Hızı Uyumsuzluğu ({hz_desc})"),
                         status: HarmonyStatus::DriftDetected,
                         detail: format!(
-                            "Oturum ekranınız ({hz_desc}) ile `{}` farklı! GDM güvenli varsayılan 60Hz ile açıldığı için oturum açarken ekran kararır (modeset kesintisi).",
+                            "Oturum ekranınız ({hz_desc}) ile {} farklı! GDM güvenli varsayılan 60Hz ile açıldığı için oturum açarken ekran kararır (modeset kesintisi).",
                             gdm_mon_path.display()
                         ),
                         fix_id: Some("sync-gdm-monitors".into()),
@@ -346,10 +346,10 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 checks.push(HarmonyCheck {
                     id: "display-login-hz-sync".into(),
                     domain: "Ekran & Yenileme Hızı".into(),
-                    title: format!("GDM Giriş Ekranında `monitors.xml` Eksik ({hz_desc} → 60Hz Kesintisi)"),
+                    title: format!("GDM Giriş Ekranında monitors.xml Eksik ({hz_desc} → 60Hz Kesintisi)"),
                     status: HarmonyStatus::DriftDetected,
                     detail: format!(
-                        "`{}` bulunamadı. GDM varsayılan 60Hz ile başlar ve oturum açıldığında monitörünüz ({hz_desc}) yeniden senkronize olurken görüntü kesilir.",
+                        "{} bulunamadı. GDM varsayılan 60Hz ile başlar ve oturum açıldığında monitörünüz ({hz_desc}) yeniden senkronize olurken görüntü kesilir.",
                         gdm_mon_path.display()
                     ),
                     fix_id: Some("sync-gdm-monitors".into()),
@@ -366,7 +366,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     title: "GDM Ekran Dizini Kısıtlı İzinli (0700)".into(),
                     status: HarmonyStatus::Advisory,
                     detail: format!(
-                        "`{}` yetkisiz okumaya kapalı; monitör Hz değiştirdiyseniz tek tıkla GDM ile eşitleyebilirsiniz ({hz_desc}).",
+                        "{} yetkisiz okumaya kapalı; monitör Hz değiştirdiyseniz tek tıkla GDM ile eşitleyebilirsiniz ({hz_desc}).",
                         gdm_mon_path.display()
                     ),
                     fix_id: Some("sync-gdm-monitors".into()),
@@ -396,7 +396,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     ),
                     status: HarmonyStatus::DriftDetected,
                     detail: format!(
-                        "`{}` EDID verisine göre ekranınız {} Hz kapasiteli, fakat GNOME ekran ayarlarında {:.2} Hz kullanılıyor.",
+                        "{} EDID verisine göre ekranınız {} Hz kapasiteli, fakat GNOME ekran ayarlarında {:.2} Hz kullanılıyor.",
                         pm.connector, edid_max_hz, pm.rate_hz
                     ),
                     fix_id: None,
@@ -451,7 +451,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             domain: "Ekran & Yenileme Hızı".into(),
             title: "GTK4 / Kabuk Kare Hızı Kısıtlayıcı Ortam Değişkeni Tespit Edildi".into(),
             status: HarmonyStatus::DriftDetected,
-            detail: "Ortam dosyalarında `GDK_BACKEND=x11`, `GSK_RENDERER=cairo` veya `CLUTTER_DEFAULT_FPS` sınırı var; yüksek Hz monitörde GTK4 arayüzünü 60Hz'e düşürebilir.".into(),
+            detail: "Ortam dosyalarında GDK_BACKEND=x11, GSK_RENDERER=cairo veya CLUTTER_DEFAULT_FPS sınırı var; yüksek Hz monitörde GTK4 arayüzünü 60Hz'e düşürebilir.".into(),
             fix_id: None,
             fix_label: None,
             inspected_paths: vec!["/etc/environment".into(), "~/.config/environment.d/*".into()],
@@ -461,12 +461,12 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
         let has_mixed_hz = current_cfg.is_some_and(|cfg| cfg.len() > 1 && cfg.iter().any(|m| (m.rate_hz - pm.rate_hz).abs() > 5.0));
         let detail = if has_mixed_hz {
             format!(
-                "Karma yenileme hızlı kurulum algılandı ({:.0}Hz ana ekran + ikincil ekran). Wayland bağımsız `wl_surface` kare saati aktif; GTK4 arayüzleri 60Hz'e kilitlenmeden tam {:.0}Hz çalışır.",
+                "Karma yenileme hızlı kurulum algılandı ({:.0}Hz ana ekran + ikincil ekran). Wayland bağımsız wl_surface kare saati aktif; GTK4 arayüzleri 60Hz'e kilitlenmeden tam {:.0}Hz çalışır.",
                 pm.rate_hz, pm.rate_hz
             )
         } else {
             format!(
-                "GTK4 GPU (Vulkan/NGL) işleyici ve Wayland kare saati `{}` üzerinde doğal {:.2} Hz akıcılıkta çalışıyor.",
+                "GTK4 GPU (Vulkan/NGL) işleyici ve Wayland kare saati {} üzerinde doğal {:.2} Hz akıcılıkta çalışıyor.",
                 pm.connector, pm.rate_hz
             )
         };
@@ -496,9 +496,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 id: "display-kernel-kms-hz".into(),
                 domain: "Ekran & Yenileme Hızı".into(),
                 title: if matches_hz {
-                    format!("Erken KMS (`{vid_arg}`) ve Masaüstü Hz Tam Uyumlu")
+                    format!("Erken KMS ({vid_arg}) ve Masaüstü Hz Tam Uyumlu")
                 } else {
-                    format!("Çekirdek `{vid_arg}` Parametresi Mevcut Monitör Hz ({expected_hz}Hz) İle Farklı")
+                    format!("Çekirdek {vid_arg} Parametresi Mevcut Monitör Hz ({expected_hz}Hz) İle Farklı")
                 },
                 status: if matches_hz {
                     HarmonyStatus::VerifiedOk
@@ -509,7 +509,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     "Önyükleyici → çekirdek KMS → GDM → GNOME geçişinin tamamı aynı çözünürlük ve yenileme hızında ilerliyor.".into()
                 } else {
                     format!(
-                        "Çekirdek komut satırındaki `{vid_arg}` değeri aktif birincil monitör ({} {}×{}@{}Hz) ile uyuşmuyor; açılış sırasında tek seferlik mod geçişi yaşanabilir.",
+                        "Çekirdek komut satırındaki {vid_arg} değeri aktif birincil monitör ({} {}×{}@{}Hz) ile uyuşmuyor; açılış sırasında tek seferlik mod geçişi yaşanabilir.",
                         pm.connector, pm.width, pm.height, expected_hz
                     )
                 },
@@ -540,10 +540,10 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         checks.push(HarmonyCheck {
                             id: "desktop-cursor-size-sync".into(),
                             domain: "Masaüstü & Görünüm".into(),
-                            title: format!("Aktif İmleç (`{cur_theme}`) `{cur_size}px` Doğal Boyutla Tam Uyumlu"),
+                            title: format!("Aktif İmleç ({cur_theme}) {cur_size}px Doğal Boyutla Tam Uyumlu"),
                             status: HarmonyStatus::VerifiedOk,
                             detail: format!(
-                                "GSettings `cursor-size={cur_size}` değeri imleç ikilisindeki doğal kare boyutlarıyla ([{sizes_str}] px) birebir örtüşüyor; bulanık yeniden ölçekleme yok."
+                                "GSettings cursor-size={cur_size} değeri imleç ikilisindeki doğal kare boyutlarıyla ([{sizes_str}] px) birebir örtüşüyor; bulanık yeniden ölçekleme yok."
                             ),
                             fix_id: None,
                             fix_label: None,
@@ -557,10 +557,10 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         checks.push(HarmonyCheck {
                             id: "desktop-cursor-size-sync".into(),
                             domain: "Masaüstü & Görünüm".into(),
-                            title: format!("İmleç Boyutu (`{cur_size}px`) `{cur_theme}` İçinde Doğal Olarak Yok"),
+                            title: format!("İmleç Boyutu ({cur_size}px) {cur_theme} İçinde Doğal Olarak Yok"),
                             status: HarmonyStatus::Advisory,
                             detail: format!(
-                                "`{cur_theme}` paketinde [{sizes_str}] px boyutları gömülü ancak sistemde `{cur_size}px` seçili; kabuk imleci yazılımsal ölçekleyebilir."
+                                "{cur_theme} paketinde [{sizes_str}] px boyutları gömülü ancak sistemde {cur_size}px seçili; kabuk imleci yazılımsal ölçekleyebilir."
                             ),
                             fix_id: None,
                             fix_label: None,
@@ -605,11 +605,11 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         id: "desktop-icon-inherits-integrity".into(),
                         domain: "Masaüstü & Görünüm".into(),
                         title: format!(
-                            "Aktif İkon Teması (`{icon_theme}`) Miras Zinciri Eksiksiz ({})",
+                            "Aktif İkon Teması ({icon_theme}) Miras Zinciri Eksiksiz ({})",
                             if parents.is_empty() { "bağımsız".into() } else { parents.join(" → ") }
                         ),
                         status: HarmonyStatus::VerifiedOk,
-                        detail: "Tüm üst yedek (`Inherits=`) ikon paketleri diskte mevcut; eksik sembolik veya uygulama ikonu kutucuğu oluşmaz.".into(),
+                        detail: "Tüm üst yedek (Inherits=) ikon paketleri diskte mevcut; eksik sembolik veya uygulama ikonu kutucuğu oluşmaz.".into(),
                         fix_id: None,
                         fix_label: None,
                         inspected_paths: vec![idx_path.display().to_string()],
@@ -620,12 +620,12 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         id: "desktop-icon-inherits-integrity".into(),
                         domain: "Masaüstü & Görünüm".into(),
                         title: format!(
-                            "`{icon_theme}` İkon Temasının Üst Paketi Eksik: {}",
+                            "{icon_theme} İkon Temasının Üst Paketi Eksik: {}",
                             missing_parents.join(", ")
                         ),
                         status: HarmonyStatus::Advisory,
                         detail: format!(
-                            "`{}` içindeki `Inherits=` satırı sistemde kurulu olmayan `{}` paketine başvuruyor; bazı sistem ikonları boş görünebilir.",
+                            "{} içindeki Inherits= satırı sistemde kurulu olmayan {} paketine başvuruyor; bazı sistem ikonları boş görünebilir.",
                             idx_path.display(),
                             missing_parents.join(", ")
                         ),
@@ -647,9 +647,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
         checks.push(HarmonyCheck {
             id: "gpu-wayland-kms".into(),
             domain: "GPU & Grafik Yığını".into(),
-            title: "Çekirdek Komut Satırında `nomodeset` Aktif!".into(),
+            title: "Çekirdek Komut Satırında nomodeset Aktif!".into(),
             status: HarmonyStatus::DriftDetected,
-            detail: "`nomodeset` tüm GPU donanım ivmesini ve yüksek yenileme hızlarını devre dışı bırakıp ekranı 60Hz yazılımsal kipte kilitler.".into(),
+            detail: "nomodeset tüm GPU donanım ivmesini ve yüksek yenileme hızlarını devre dışı bırakıp ekranı 60Hz yazılımsal kipte kilitler.".into(),
             fix_id: None,
             fix_label: None,
             inspected_paths: vec!["/proc/cmdline".into()],
@@ -691,10 +691,10 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     checks.push(HarmonyCheck {
                         id: "gpu-pcie-link-bandwidth".into(),
                         domain: "GPU & Grafik Yığını".into(),
-                        title: format!("GPU PCIe Hat Genişliği Kısıtlı (`×{cw}` / Maks `×{mw}`)"),
+                        title: format!("GPU PCIe Hat Genişliği Kısıtlı (×{cw} / Maks ×{mw})"),
                         status: HarmonyStatus::Advisory,
                         detail: format!(
-                            "Ekran kartı ({slot}) maksimum `×{mw}` desteklerken `×{cw}` hattında çalışıyor; alt PCIe yuvası veya riser kaynaklı bant genişliği kaybı olabilir."
+                            "Ekran kartı ({slot}) maksimum ×{mw} desteklerken ×{cw} hattında çalışıyor; alt PCIe yuvası veya riser kaynaklı bant genişliği kaybı olabilir."
                         ),
                         fix_id: None,
                         fix_label: None,
@@ -705,10 +705,10 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     checks.push(HarmonyCheck {
                         id: "gpu-pcie-link-bandwidth".into(),
                         domain: "GPU & Grafik Yığını".into(),
-                        title: format!("GPU PCIe Hat Genişliği Tam Kapasitede (`×{cw}` · {ms})"),
+                        title: format!("GPU PCIe Hat Genişliği Tam Kapasitede (×{cw} · {ms})"),
                         status: HarmonyStatus::VerifiedOk,
                         detail: format!(
-                            "Ekran kartı ({slot}) fiziksel `×{cw}` PCIe hat genişliğinde eksiksiz bağlı (Anlık hız: {cs})."
+                            "Ekran kartı ({slot}) fiziksel ×{cw} PCIe hat genişliğinde eksiksiz bağlı (Anlık hız: {cs})."
                         ),
                         fix_id: None,
                         fix_label: None,
@@ -742,7 +742,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         detail: if full_bar {
                             "İşlemci ekran kartının tüm VRAM adres alanına tek seferde erişebiliyor; Vulkan ve GTK4 doku aktarımları en yüksek verimde.".into()
                         } else {
-                            "BIOS/UEFI üzerinden `Above 4G Decoding` ve `Resizable BAR` açılması modern Vulkan/oyun performansını artırır.".into()
+                            "BIOS/UEFI üzerinden Above 4G Decoding ve Resizable BAR açılması modern Vulkan/oyun performansını artırır.".into()
                         },
                         fix_id: None,
                         fix_label: None,
@@ -825,7 +825,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 checks.push(HarmonyCheck {
                     id: "desktop-flatpak-harmony".into(),
                     domain: "Masaüstü & Görünüm".into(),
-                    title: "Flatpak Genel Ayarlarında Wayland Soketi Kapatılmış (`!wayland`)".into(),
+                    title: "Flatpak Genel Ayarlarında Wayland Soketi Kapatılmış (!wayland)".into(),
                     status: HarmonyStatus::DriftDetected,
                     detail: "Flatpak uygulamaları XWayland'a zorlandığı için kesirli ölçekleme bulanıklaşır ve karma monitörde 60Hz sınırı oluşabilir.".into(),
                     fix_id: None,
@@ -839,9 +839,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 checks.push(HarmonyCheck {
                     id: "desktop-flatpak-harmony".into(),
                     domain: "Masaüstü & Görünüm".into(),
-                    title: "Flatpak Uygulamaları Yerel İkon/İmleç (`~/.icons`) Paketlerini Göremiyor Olabilir".into(),
+                    title: "Flatpak Uygulamaları Yerel İkon/İmleç (~/.icons) Paketlerini Göremiyor Olabilir".into(),
                     status: HarmonyStatus::Advisory,
-                    detail: "Yerel ikon/imleç dizinleriniz dolu ancak Flatpak `xdg-data/icons:ro` ve `~/.icons:ro` okuma izinleri tam tanımlı değil.".into(),
+                    detail: "Yerel ikon/imleç dizinleriniz dolu ancak Flatpak xdg-data/icons:ro ve ~/.icons:ro okuma izinleri tam tanımlı değil.".into(),
                     fix_id: Some("sync-flatpak-themes".into()),
                     fix_label: Some("Flatpak İkon ve İmleç Erişimini Eşitle".into()),
                     inspected_paths: vec![override_file.display().to_string()],
@@ -853,7 +853,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     domain: "Masaüstü & Görünüm".into(),
                     title: "Flatpak Wayland, İkon ve Özel İmleç Kum Havuzu Uyumlu".into(),
                     status: HarmonyStatus::VerifiedOk,
-                    detail: "Flatpak uygulamaları doğal Wayland soketi, `xdg-data/icons` ve `~/.icons` imleç dizinleriyle tam uyumlu.".into(),
+                    detail: "Flatpak uygulamaları doğal Wayland soketi, xdg-data/icons ve ~/.icons imleç dizinleriyle tam uyumlu.".into(),
                     fix_id: None,
                     fix_label: None,
                     inspected_paths: vec![override_file.display().to_string()],
@@ -897,11 +897,11 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 id: "usb-hid-autosuspend".into(),
                 domain: "Kablolu & Kablosuz Donanım".into(),
                 title: format!(
-                    "Kablosuz 2.4GHz Alıcıda USB Güç Uyutması (`auto`) Açık: {}",
+                    "Kablosuz 2.4GHz Alıcıda USB Güç Uyutması (auto) Açık: {}",
                     autosuspend_dongles.join(", ")
                 ),
                 status: HarmonyStatus::Advisory,
-                detail: "Bazı anakartlarda `power/control=auto` kablosuz fare/klavye/kulaklık alıcılarında anlık uyanma gecikmesi yaratabilir.".into(),
+                detail: "Bazı anakartlarda power/control=auto kablosuz fare/klavye/kulaklık alıcılarında anlık uyanma gecikmesi yaratabilir.".into(),
                 fix_id: None,
                 fix_label: None,
                 inspected_paths: vec!["/sys/bus/usb/devices/*/power/control".into()],
@@ -911,7 +911,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             checks.push(HarmonyCheck {
                 id: "usb-hid-autosuspend".into(),
                 domain: "Kablolu & Kablosuz Donanım".into(),
-                title: format!("{active_hid_count} Kablosuz 2.4GHz Alıcı Kesintisiz Güç Kipinde (`on`)"),
+                title: format!("{active_hid_count} Kablosuz 2.4GHz Alıcı Kesintisiz Güç Kipinde (on)"),
                 status: HarmonyStatus::VerifiedOk,
                 detail: "Kablosuz çevre birimi alıcıları USB uyku kesintisine girmeden tam yoklama hızında (polling rate) çalışıyor.".into(),
                 fix_id: None,
@@ -951,9 +951,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 id: "usb-peripheral-udev".into(),
                 domain: "Kablolu & Kablosuz Donanım".into(),
                 title: if has_udev_rule {
-                    "Keychron / QMK `hidraw` Udev Kuralları Mevcut".into()
+                    "Keychron / QMK hidraw Udev Kuralları Mevcut".into()
                 } else {
-                    "Keychron Klavye Algılandı — `qmk-udev-rules` Kurulu Değil".into()
+                    "Keychron Klavye Algılandı — qmk-udev-rules Kurulu Değil".into()
                 },
                 status: if has_udev_rule {
                     HarmonyStatus::VerifiedOk
@@ -963,7 +963,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 detail: if has_udev_rule {
                     "Keychron klavye ve alıcı yapılandırması / firmware erişimi root yetkisi gerektirmeden çalışabilir.".into()
                 } else {
-                    "Tarayıcı üzerinden Keychron Launcher / VIA ile tuş ataması veya alıcı firmware güncellemesi yapmak isterseniz `qmk` udev kuralları gerekir.".into()
+                    "Tarayıcı üzerinden Keychron Launcher / VIA ile tuş ataması veya alıcı firmware güncellemesi yapmak isterseniz qmk udev kuralları gerekir.".into()
                 },
                 fix_id: None,
                 fix_label: None,
@@ -987,9 +987,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             id: "bluetooth-stack-health".into(),
             domain: "Kablolu & Kablosuz Donanım".into(),
             title: if spa_bt {
-                "Bluetooth Denetleyici (`hci0`) ve PipeWire BlueZ5 Ses Yığını Hazır".into()
+                "Bluetooth Denetleyici (hci0) ve PipeWire BlueZ5 Ses Yığını Hazır".into()
             } else {
-                "Bluetooth Ses Eklentisi (`spa-0.2/bluez5`) Eksik".into()
+                "Bluetooth Ses Eklentisi (spa-0.2/bluez5) Eksik".into()
             },
             status: if spa_bt {
                 HarmonyStatus::VerifiedOk
@@ -997,7 +997,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 HarmonyStatus::DriftDetected
             },
             detail: if spa_bt {
-                "Bluetooth adaptörü ve yüksek kaliteli kablosuz ses eklentileri (`spa-0.2/bluez5`) eksiksiz.".into()
+                "Bluetooth adaptörü ve yüksek kaliteli kablosuz ses eklentileri (spa-0.2/bluez5) eksiksiz.".into()
             } else {
                 "Bluetooth donanımı takılı ancak PipeWire Bluetooth ses modülü bulunamadı; kablosuz kulaklıklar ses çıkışı olarak görünmeyebilir.".into()
             },
@@ -1025,9 +1025,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             id: "kernel-vm-max-map-count".into(),
             domain: "Önyükleme & Çekirdek".into(),
             title: if ok {
-                format!("Sanal Bellek Harita Kapasitesi (`vm.max_map_count = {mmc}`) Modern Sınırda")
+                format!("Sanal Bellek Harita Kapasitesi (vm.max_map_count = {mmc}) Modern Sınırda")
             } else {
-                format!("`vm.max_map_count` Düşük ({mmc} < 1048576)")
+                format!("vm.max_map_count Düşük ({mmc} < 1048576)")
             },
             status: if ok {
                 HarmonyStatus::VerifiedOk
@@ -1037,7 +1037,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             detail: if ok {
                 "Yüksek bellek eşlemeli Vulkan oyunları (Proton/DXVK) ve büyük paralel Rust/LLVM derlemeleri çökme sınırına takılmaz.".into()
             } else {
-                "Eski `65530` sınırı modern Vulkan uygulamalarında ve ağır derlemelerde bellek ayırma hatasına yol açabilir.".into()
+                "Eski 65530 sınırı modern Vulkan uygulamalarında ve ağır derlemelerde bellek ayırma hatasına yol açabilir.".into()
             },
             fix_id: None,
             fix_label: None,
@@ -1059,9 +1059,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             id: "kernel-inotify-watches".into(),
             domain: "Önyükleme & Çekirdek".into(),
             title: if ok {
-                format!("Dosya İzleyici Sınırı (`max_user_watches = {watches}`) Yeterli")
+                format!("Dosya İzleyici Sınırı (max_user_watches = {watches}) Yeterli")
             } else {
-                format!("Dosya İzleyici Sınırı Düşük (`max_user_watches = {watches}`)")
+                format!("Dosya İzleyici Sınırı Düşük (max_user_watches = {watches})")
             },
             status: if ok {
                 HarmonyStatus::VerifiedOk
@@ -1069,9 +1069,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 HarmonyStatus::Advisory
             },
             detail: if ok {
-                "IDE'ler, Cargo/Bun canlı izleyiciler ve masaüstü dizin izleyicileri `ENOSPC` hatası almadan çalışır.".into()
+                "IDE'ler, Cargo/Bun canlı izleyiciler ve masaüstü dizin izleyicileri ENOSPC hatası almadan çalışır.".into()
             } else {
-                "Büyük kod depolarında anlık dosya izleme sınırına (`ENOSPC`) takılmamak için `>= 524288` önerilir.".into()
+                "Büyük kod depolarında anlık dosya izleme sınırına (ENOSPC) takılmamak için >= 524288 önerilir.".into()
             },
             fix_id: None,
             fix_label: None,
@@ -1113,7 +1113,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 domain: "Depolama & Dosya Sistemi".into(),
                 title: "Hiçbir Zram veya Swap Takas Alanı Etkin Değil".into(),
                 status: HarmonyStatus::Advisory,
-                detail: "Çok iş parçacıklı AUR/Cargo derlemelerinde RAM dolarsa masaüstü aniden donabilir; `zram-generator` önerilir.".into(),
+                detail: "Çok iş parçacıklı AUR/Cargo derlemelerinde RAM dolarsa masaüstü aniden donabilir; zram-generator önerilir.".into(),
                 fix_id: None,
                 fix_label: None,
                 inspected_paths: vec!["/proc/swaps".into()],
@@ -1135,9 +1135,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 id: "boot-kernel-modules-sync".into(),
                 domain: "Önyükleme & Çekirdek".into(),
                 title: if exists {
-                    format!("Çalışan Çekirdek (`{ver}`) Modül Dizini Aktif")
+                    format!("Çalışan Çekirdek ({ver}) Modül Dizini Aktif")
                 } else {
-                    format!("Çekirdek Güncellendi (`{ver}` Modülleri Kaldırıldı — Yeniden Başlatma Bekleniyor)")
+                    format!("Çekirdek Güncellendi ({ver} Modülleri Kaldırıldı — Yeniden Başlatma Bekleniyor)")
                 },
                 status: if exists {
                     HarmonyStatus::VerifiedOk
@@ -1147,7 +1147,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 detail: if exists {
                     "Yeni takılan USB bellek, Bluetooth veya ağ donanımlarının çekirdek modülleri kesintisiz yüklenebilir.".into()
                 } else {
-                    "Sistem yeniden başlatılana kadar daha önce yüklenmemiş yeni USB dosya sistemi (`vfat`/`exfat`) veya sanal ağ modülleri yüklenemez.".into()
+                    "Sistem yeniden başlatılana kadar daha önce yüklenmemiş yeni USB dosya sistemi (vfat/exfat) veya sanal ağ modülleri yüklenemez.".into()
                 },
                 fix_id: None,
                 fix_label: None,
@@ -1165,7 +1165,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
         checks.push(HarmonyCheck {
             id: "boot-initramfs-integrity".into(),
             domain: "Önyükleme & Çekirdek".into(),
-            title: "Kritik Önyükleme (`/boot`) Dosya Hatası!".into(),
+            title: "Kritik Önyükleme (/boot) Dosya Hatası!".into(),
             status: HarmonyStatus::DriftDetected,
             detail: boot_err.clone(),
             fix_id: None,
@@ -1179,14 +1179,14 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             || Path::new("/etc/pacman.d/hooks").is_dir()
             || Path::new("/usr/share/libalpm/hooks").is_dir();
         let detail = if has_boot_hooks {
-            "`/boot` çekirdek/initramfs imajları sağlam; önyükleyici ve anlık görüntü (snapshot) kancalarıyla uyumlu çalışıyor.".into()
+            "/boot çekirdek/initramfs imajları sağlam; önyükleyici ve anlık görüntü (snapshot) kancalarıyla uyumlu çalışıyor.".into()
         } else {
-            "`/boot` çekirdek ve initramfs dosyaları 0 bayt veya eksik dosya hatası barındırmıyor.".into()
+            "/boot çekirdek ve initramfs dosyaları 0 bayt veya eksik dosya hatası barındırmıyor.".into()
         };
         checks.push(HarmonyCheck {
             id: "boot-initramfs-integrity".into(),
             domain: "Önyükleme & Çekirdek".into(),
-            title: "Önyükleme (`/boot`) ve EFI Kancaları Bütünlüğü Doğrulandı".into(),
+            title: "Önyükleme (/boot) ve EFI Kancaları Bütünlüğü Doğrulandı".into(),
             status: HarmonyStatus::VerifiedOk,
             detail,
             fix_id: None,
@@ -1205,7 +1205,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             checks.push(HarmonyCheck {
                 id: "network-dns-resolver".into(),
                 domain: "Ağ & Servisler".into(),
-                title: "DNS Çözümleyici (`/etc/resolv.conf`) Aktif".into(),
+                title: "DNS Çözümleyici (/etc/resolv.conf) Aktif".into(),
                 status: HarmonyStatus::VerifiedOk,
                 detail: "Paket deposu ve geliştirici kayıt defteri sorguları için geçerli ad sunucusu tanımlı.".into(),
                 fix_id: None,
@@ -1218,7 +1218,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             checks.push(HarmonyCheck {
                 id: "network-dns-resolver".into(),
                 domain: "Ağ & Servisler".into(),
-                title: "`/etc/resolv.conf` Kırık Sembolik Bağ veya Boş Ad Sunucusu".into(),
+                title: "/etc/resolv.conf Kırık Sembolik Bağ veya Boş Ad Sunucusu".into(),
                 status: HarmonyStatus::DriftDetected,
                 detail: "DNS yapılandırması eksik; çevrimiçi paket kontrolleri ad çözümleme hatası verebilir.".into(),
                 fix_id: None,
@@ -1262,9 +1262,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 id: "storage-ssd-btrfs".into(),
                 domain: "Depolama & Dosya Sistemi".into(),
                 title: if ro {
-                    format!("Kök Dosya Sistemi Salt-Okunur (`ro`) Kipe Düşmüş (`{fs_type}`)!")
+                    format!("Kök Dosya Sistemi Salt-Okunur (ro) Kipe Düşmüş ({fs_type})!")
                 } else {
-                    format!("Kök Dosya Sistemi Sağlıklı (`{fs_type}`)")
+                    format!("Kök Dosya Sistemi Sağlıklı ({fs_type})")
                 },
                 status: if ro {
                     HarmonyStatus::DriftDetected
@@ -1319,7 +1319,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             id: "systemd-autostart-dangling".into(),
             domain: "Ağ & Servisler".into(),
             title: if dangling_autostart.is_empty() {
-                "Kullanıcı Başlangıç (`autostart`) Girdileri Temiz".into()
+                "Kullanıcı Başlangıç (autostart) Girdileri Temiz".into()
             } else {
                 "Silinmiş Uygulamaya İşaret Eden Başlangıç Kaydı Tespit Edildi".into()
             },
@@ -1372,7 +1372,7 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
         checks.push(HarmonyCheck {
             id: "config-drift-files".into(),
             domain: "Önyükleme & Çekirdek".into(),
-            title: format!("{} Bekleyen Yapılandırma Şablonu (`.pacnew`/`.rpmnew`)", pending_cfgs.len()),
+            title: format!("{} Bekleyen Yapılandırma Şablonu (.pacnew/.rpmnew)", pending_cfgs.len()),
             status: HarmonyStatus::Advisory,
             detail: format!("Yerel ayarlarınız ezilmeden korundu; uygun zamanda karşılaştırılması önerilenler: {}", pending_cfgs.join(", ")),
             fix_id: None,
@@ -1400,9 +1400,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 checks.push(HarmonyCheck {
                     id: "desktop-gtk4-ini-conflict".into(),
                     domain: "Masaüstü & Görünüm".into(),
-                    title: format!("`gtk-4.0/settings.ini` İçinde Zorlanmış Tema (`{th}`)"),
+                    title: format!("gtk-4.0/settings.ini İçinde Zorlanmış Tema ({th})"),
                     status: HarmonyStatus::Advisory,
-                    detail: "Libadwaita uygulamalarında `gtk-theme-name` zorlaması başlık çubuğu gölgelerinde ve vurgu renklerinde görsel bozulmalara yol açabilir.".into(),
+                    detail: "Libadwaita uygulamalarında gtk-theme-name zorlaması başlık çubuğu gölgelerinde ve vurgu renklerinde görsel bozulmalara yol açabilir.".into(),
                     fix_id: None,
                     fix_label: None,
                     inspected_paths: vec![gtk4_ini.display().to_string()],
@@ -1466,9 +1466,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             id: "user-local-bin-hygiene".into(),
             domain: "Ağ & Servisler".into(),
             title: if broken_bins.is_empty() {
-                "`~/.local/bin` Kullanıcı Komut Dizini Temiz".into()
+                "~/.local/bin Kullanıcı Komut Dizini Temiz".into()
             } else {
-                format!("`~/.local/bin` İçinde Kırık Sembolik Bağ ({})", broken_bins.join(", "))
+                format!("~/.local/bin İçinde Kırık Sembolik Bağ ({})", broken_bins.join(", "))
             },
             status: if broken_bins.is_empty() {
                 HarmonyStatus::VerifiedOk
@@ -1522,7 +1522,7 @@ pub fn apply_harmony_fix(fix_id: &str) -> io::Result<String> {
             if parse_monitors_xml(&xml).is_empty() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "`~/.config/monitors.xml` içinde geçerli bir monitör yapılandırması bulunamadı",
+                    "~/.config/monitors.xml içinde geçerli bir monitör yapılandırması bulunamadı",
                 ));
             }
             let (gdm_base, gdm_owner) = find_gdm_dir()
@@ -1551,7 +1551,7 @@ pub fn apply_harmony_fix(fix_id: &str) -> io::Result<String> {
             if !status.success() {
                 return Err(io::Error::other("Polkit onayı iptal edildi veya kopyalama başarısız oldu"));
             }
-            Ok(format!("GDM ekran ve yenileme hızı düzeni `{dst}` konumuna yedekli olarak eşitlendi."))
+            Ok(format!("GDM ekran ve yenileme hızı düzeni {dst} konumuna yedekli olarak eşitlendi."))
         }
         "sync-flatpak-themes" => {
             let flatpak = find_in_path("flatpak")
@@ -1571,7 +1571,7 @@ pub fn apply_harmony_fix(fix_id: &str) -> io::Result<String> {
             if !status.success() {
                 return Err(io::Error::other("Flatpak kullanıcı izni güncellenemedi"));
             }
-            Ok("Flatpak yerel ikon (`xdg-data/icons`), özel imleç (`~/.icons`) ve GTK tema izinleri etkinleştirildi.".into())
+            Ok("Flatpak yerel ikon (xdg-data/icons), özel imleç (~/.icons) ve GTK tema izinleri etkinleştirildi.".into())
         }
         other => Err(io::Error::new(
             io::ErrorKind::InvalidInput,

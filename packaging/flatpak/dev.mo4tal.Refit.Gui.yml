@@ -22,6 +22,8 @@ modules:
       - cargo build --release --offline -p refit-gui
       - install -Dm755 target/release/refit-gui /app/bin/refit-gui
       - install -Dm644 packaging/desktop/dev.mo4tal.Refit.Gui.desktop /app/share/applications/dev.mo4tal.Refit.Gui.desktop
+      - install -Dm644 packaging/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg /app/share/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg
+      - install -Dm644 packaging/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg /app/share/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg
     sources:
       - type: dir
         path: ../..

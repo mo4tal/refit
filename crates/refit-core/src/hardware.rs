@@ -731,7 +731,7 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                                     device_name: human_name.clone(),
                                     severity: "warning".into(),
                                     title: "AMD Vulkan Sürücüsü (RADV) Eksik".into(),
-                                    explanation: "AMD GPU algılandı ancak `/usr/share/vulkan/icd.d/radeon_icd*.json` bulunamadı.".into(),
+                                    explanation: "AMD GPU algılandı ancak /usr/share/vulkan/icd.d/radeon_icd*.json bulunamadı.".into(),
                                     recommended_packages: vec!["vulkan-radeon".into(), "lib32-vulkan-radeon".into()],
                                 });
                             }
@@ -741,7 +741,7 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                                     device_name: human_name.clone(),
                                     severity: "info".into(),
                                     title: "AMD VA-API Video İvmesi Eksik".into(),
-                                    explanation: "Tarayıcı ve medya oynatıcılarda donanımsal video çözme için `radeonsi_drv_video.so` önerilir.".into(),
+                                    explanation: "Tarayıcı ve medya oynatıcılarda donanımsal video çözme için radeonsi_drv_video.so önerilir.".into(),
                                     recommended_packages: vec!["libva-mesa-driver".into()],
                                 });
                             }
@@ -997,7 +997,7 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                         device_name: "Intel İşlemci Mikro-Kodu".into(),
                         severity: "info".into(),
                         title: "Intel CPU Mikro-Kod Paketi Tespit Edilmedi".into(),
-                        explanation: "Kararlılık ve güvenlik yamaları için `intel-ucode` paketinin kurulu olması önerilir.".into(),
+                        explanation: "Kararlılık ve güvenlik yamaları için intel-ucode paketinin kurulu olması önerilir.".into(),
                         recommended_packages: vec!["intel-ucode".into()],
                     });
                 } else if cpuinfo.contains("AuthenticAMD") && !boot_dir.join("amd-ucode.img").exists() {
@@ -1006,7 +1006,7 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                         device_name: "AMD İşlemci Mikro-Kodu".into(),
                         severity: "info".into(),
                         title: "AMD CPU Mikro-Kod Paketi Tespit Edilmedi".into(),
-                        explanation: "AGESA/işlemci kararlılık yamaları için `amd-ucode` paketinin kurulu olması önerilir.".into(),
+                        explanation: "AGESA/işlemci kararlılık yamaları için amd-ucode paketinin kurulu olması önerilir.".into(),
                         recommended_packages: vec!["amd-ucode".into()],
                     });
                 }

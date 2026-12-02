@@ -681,5 +681,44 @@ msgstr "Session D-Bus üzerinde canlı çalışıyor (dev.mo4tal.Refit)"
 msgid "Registered for instant on-demand D-Bus activation (dev.mo4tal.Refit)"
 msgstr "İsteğe bağlı anlık D-Bus aktivasyonu için kayıtlı (dev.mo4tal.Refit)"
 
+msgid "Update in Background"
+msgstr "Arka Planda Güncelle"
+
+msgid "Open Refit"
+msgstr "Refit'i Aç"
+
+msgid "Choose which inspection layers and installed package managers Refit checks automatically."
+msgstr "Refit'in hangi denetim katmanlarını ve kurulu paket yöneticilerini otomatik tarayacağını seçin."
+
+msgid "Individual Package Manager Controls (42 Supported)"
+msgstr "Tekil Paket Yöneticisi Kontrolleri (42 Desteklenen)"
+
+msgid "Installed sources appear first and can be toggled individually"
+msgstr "Bu sistemde kurulu kaynaklar en üstte görünür ve tek tek açılıp kapatılabilir"
+
+msgid "Not installed on this machine — automatically detected if installed later"
+msgstr "Bu bilgisayarda kurulu değil — ileride kurulursa otomatik algılanır"
+
+msgid "Custom Icon & Cursor Upstream Repositories"
+msgstr "Özel İkon ve İmleç Kaynak Depoları"
+
+msgid "Link any local icon or cursor folder (ThemeName=https://github.com/owner/repo) for automatic release and Git updates."
+msgstr "Herhangi bir yerel ikon veya imleç klasörünü (TemaAdı=https://github.com/sahip/depo) otomatik güncelleme takibine bağlayın."
+
+msgid "Bound Theme Repositories"
+msgstr "Bağlı Tema Depoları"
+
+msgid "Bind theme (e.g. GoogleDot-Black-14=https://github.com/ful1e5/Google_Cursor)"
+msgstr "Tema bağla (ör. GoogleDot-Black-14=https://github.com/ful1e5/Google_Cursor)"
+
+msgid "Rename any package in the list using raw-package=Display Name format."
+msgstr "Listede herhangi bir paketi paket-adı=Görünen Ad biçimiyle yeniden adlandırın."
+
+msgid "How Full Engine Mode Works"
+msgstr "Tam Motor Modu Nasıl Çalışır?"
+
+msgid "Refit works out of the box as a standalone GNOME extension. When the native Rust Refit Companion (dev.mo4tal.Refit) is installed, heavy scanning, theme updates, rollback checkpoints, and raw logs run outside GNOME Shell for zero desktop stutter."
+msgstr "Refit, tek başına bir GNOME uzantısı olarak hemen çalışır. Yerel Rust Refit Companion (dev.mo4tal.Refit) kuruluysa ağır tarama, tema güncellemeleri, geri dönüş yedekleri ve ham kayıtlar GNOME Shell dışında çalışır; masaüstünde sıfır takılma olur."
+
 msgid "Built-in Extension Mode — install Refit Companion to enable Full Engine"
 msgstr "Yerleşik Uzantı Modu — Tam Motor için Refit Companion kurun"

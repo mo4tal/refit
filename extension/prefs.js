@@ -257,26 +257,34 @@ export default class RefitPreferences extends ExtensionPreferences {
             icon_name: 'preferences-system-symbolic',
         });
 
-        // Hero Card
+        // Hero Card with Official Refit Brand Logo
         const heroGroup = new Adw.PreferencesGroup();
         const heroBox = new Gtk.Box({
             orientation: Gtk.Orientation.HORIZONTAL,
             spacing: 14,
             css_classes: ['refit-prefs-hero'],
         });
-        heroBox.append(new Gtk.Image({
-            icon_name: 'software-update-available-symbolic',
-            pixel_size: 26,
-            valign: Gtk.Align.CENTER,
-            css_classes: ['refit-prefs-hero-icon'],
-        }));
+        const logoPath = `${this.path}/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg`;
+        const heroLogo = GLib.file_test(logoPath, GLib.FileTest.IS_REGULAR)
+            ? new Gtk.Image({
+                gicon: Gio.FileIcon.new(Gio.File.new_for_path(logoPath)),
+                pixel_size: 46,
+                valign: Gtk.Align.CENTER,
+            })
+            : new Gtk.Image({
+                icon_name: 'dev.mo4tal.Refit.Gui',
+                pixel_size: 44,
+                valign: Gtk.Align.CENTER,
+                css_classes: ['refit-prefs-hero-icon'],
+            });
+        heroBox.append(heroLogo);
         const heroText = new Gtk.Box({
             orientation: Gtk.Orientation.VERTICAL,
             spacing: 3,
             hexpand: true,
             valign: Gtk.Align.CENTER,
         });
-        heroText.append(new Gtk.Label({ label: 'Refit', halign: Gtk.Align.START, css_classes: ['title-3'] }));
+        heroText.append(new Gtk.Label({ label: 'Refit', halign: Gtk.Align.START, css_classes: ['title-2'] }));
         heroText.append(new Gtk.Label({
             label: `${activeCount} ${_('active update sources detected on this system')}`,
             halign: Gtk.Align.START,
@@ -503,11 +511,11 @@ export default class RefitPreferences extends ExtensionPreferences {
         }
         providersPage.add(srcGroup);
 
-        // Deep Subsystem Toggles + Individual 39-Provider Matrix (Synced with ~/.config/refit/settings.json)
+        // Deep Subsystem Toggles + Individual 42-Provider Matrix (Synced with ~/.config/refit/settings.json)
         const compCfg = loadCompanionSettings();
         const deepGroup = new Adw.PreferencesGroup({
             title: esc(_('Active Themes, Wired/Wireless Hardware & System Harmony')),
-            description: esc(_('Every inspection layer and each of the 39 supported package managers can be toggled individually.')),
+            description: esc(_('Choose which inspection layers and installed package managers Refit checks automatically.')),
         });
 
         for (const [field, title, subtitle] of [
@@ -535,37 +543,51 @@ export default class RefitPreferences extends ExtensionPreferences {
         const catalogExpander = new Adw.ExpanderRow({
             use_markup: false,
             title: _('Individual Package Manager Controls (42 Supported)'),
-            subtitle: _('Toggle any individual OS, container, runtime, language, or icon/cursor manager on or off'),
+            subtitle: _('Installed sources appear first and can be toggled individually'),
         });
         const disabledSet = new Set(compCfg.disabled_providers ?? []);
-        for (const [pid, pname, pbins] of ALL_42_PROVIDERS) {
+        const resolvedList = ALL_42_PROVIDERS.map(([pid, pname, pbins]) => {
             const resolvedPath = pid === 'snap'
                 ? (GLib.file_test('/run/snapd.socket', GLib.FileTest.EXISTS) ? '/run/snapd.socket' : null)
                 : pbins.map(findBin).find(Boolean) ?? null;
-            const sw = new Adw.SwitchRow({
-                use_markup: false,
-                title: pname,
-                subtitle: resolvedPath || _('Not installed'),
-                active: !disabledSet.has(pid),
-            });
-            sw.add_suffix(makePill(resolvedPath ? 'ok' : 'muted', resolvedPath ? _('Detected') : _('Inactive')));
-            sw.connect('notify::active', () => {
-                if (sw.active)
-                    disabledSet.delete(pid);
-                else
-                    disabledSet.add(pid);
-                compCfg.disabled_providers = [...disabledSet];
-                saveCompanionSettings(compCfg);
-            });
-            catalogExpander.add_row(sw);
+            return { pid, pname, resolvedPath };
+        });
+        resolvedList.sort((a, b) => Number(Boolean(b.resolvedPath)) - Number(Boolean(a.resolvedPath)));
+        for (const { pid, pname, resolvedPath } of resolvedList) {
+            if (resolvedPath) {
+                const sw = new Adw.SwitchRow({
+                    use_markup: false,
+                    title: pname,
+                    subtitle: resolvedPath,
+                    active: !disabledSet.has(pid),
+                });
+                sw.add_suffix(makePill('ok', _('Detected')));
+                sw.connect('notify::active', () => {
+                    if (sw.active)
+                        disabledSet.delete(pid);
+                    else
+                        disabledSet.add(pid);
+                    compCfg.disabled_providers = [...disabledSet];
+                    saveCompanionSettings(compCfg);
+                });
+                catalogExpander.add_row(sw);
+            } else {
+                const row = new Adw.ActionRow({
+                    use_markup: false,
+                    title: pname,
+                    subtitle: _('Not installed on this machine — automatically detected if installed later'),
+                });
+                row.add_suffix(makePill('muted', _('Not installed')));
+                catalogExpander.add_row(row);
+            }
         }
         deepGroup.add(catalogExpander);
         providersPage.add(deepGroup);
 
-        // Custom Theme / Cursor Upstream URL Mappings (`custom_theme_urls` in settings.json)
+        // Custom Theme / Cursor Upstream URL Mappings (custom_theme_urls in settings.json)
         const themeUrlGroup = new Adw.PreferencesGroup({
             title: esc(_('Custom Icon & Cursor Upstream Repositories')),
-            description: esc(_('Bind any local icon or cursor folder (`ThemeName=https://github.com/owner/repo`) for automatic release & Git SHA-1 updates.')),
+            description: esc(_('Link any local icon or cursor folder (ThemeName=https://github.com/owner/repo) for automatic release and Git updates.')),
         });
         const themeUrlExpander = new Adw.ExpanderRow({ use_markup: false, title: _('Bound Theme Repositories') });
         const themeUrlRows = [];
@@ -680,7 +702,7 @@ export default class RefitPreferences extends ExtensionPreferences {
         // Name Overrides
         const overrideGroup = new Adw.PreferencesGroup({
             title: _('Custom Display Name Overrides'),
-            description: _('Override automatic package naming with `raw-package=Display Name` when needed.'),
+            description: _('Rename any package in the list using raw-package=Display Name format.'),
         });
         const overrideExpander = new Adw.ExpanderRow({ title: _('Saved Overrides') });
         const overrideRows = [];
@@ -741,8 +763,8 @@ export default class RefitPreferences extends ExtensionPreferences {
         });
 
         const howGroup = new Adw.PreferencesGroup({
-            title: _('How Full Engine Mode Is Detected'),
-            description: _('Refit checks Session D-Bus (`dev.mo4tal.Refit`) via `ListActivatableNames` and `NameHasOwner`. When `dev.mo4tal.Refit.service` is registered, GNOME Shell delegates heavy scanning, icon resolution, SQLite caching, and raw logging to the native Rust `refitd` process (0 ms compositor blocking).'),
+            title: _('How Full Engine Mode Works'),
+            description: _('Refit works out of the box as a standalone GNOME extension. When the native Rust Refit Companion (dev.mo4tal.Refit) is installed, heavy scanning, theme updates, rollback checkpoints, and raw logs run outside GNOME Shell for zero desktop stutter.'),
         });
 
         const liveStatusRow = new Adw.ActionRow({

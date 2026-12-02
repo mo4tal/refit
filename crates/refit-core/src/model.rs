@@ -90,7 +90,11 @@ pub struct UpdateItem {
 pub struct PreflightReport {
     pub ok: bool,
     pub root_free_bytes: u64,
+    #[serde(default)]
+    pub root_total_bytes: u64,
     pub boot_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub boot_total_bytes: Option<u64>,
     pub low_battery_warning: bool,
     pub active_locks: Vec<String>,
     pub snapshot_tool: Option<String>,

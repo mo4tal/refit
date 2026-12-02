@@ -256,8 +256,8 @@ export default class RefitExtension extends Extension {
         }
 
         this._sendNotification(title, body, [
-            { label: _('Silent Update'), cb: () => this._startSilent() },
-            { label: _('Open GUI'), cb: () => launchGuiUpdate(this._companion, () => this.openPreferences()) },
+            { label: _('Update in Background'), cb: () => this._startSilent() },
+            { label: _('Open Refit'), cb: () => launchGuiUpdate(this._companion, () => this.openPreferences()) },
             { label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion) },
         ]);
     }
@@ -324,10 +324,14 @@ export default class RefitExtension extends Extension {
 
     _sendNotification(title, body, actions = []) {
         if (!this._notifSource) {
-            this._notifSource = new MessageTray.Source({
-                title: 'Refit',
-                iconName: 'software-update-available-symbolic',
-            });
+            const brandIconPath = `${this.path}/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg`;
+            const sourceOpts = { title: 'Refit' };
+            try {
+                sourceOpts.icon = Gio.icon_new_for_string(brandIconPath);
+            } catch {
+                sourceOpts.iconName = 'software-update-available-symbolic';
+            }
+            this._notifSource = new MessageTray.Source(sourceOpts);
             Main.messageTray.add(this._notifSource);
             this._notifSource.connect('destroy', () => {
                 this._notifSource = null;

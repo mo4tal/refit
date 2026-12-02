@@ -45,7 +45,8 @@ function safeGIcon(iconName) {
  * Builds the complete interactive Refit Popover inside a PopupMenu.
  */
 class RefitPopoverController {
-    constructor(menu, settings, actions, gettext, isQuickSettings = false) {
+    constructor(extensionDir, menu, settings, actions, gettext, isQuickSettings = false) {
+        this._extensionDir = extensionDir;
         this._menu = menu;
         this._settings = settings;
         this._actions = actions;
@@ -54,6 +55,14 @@ class RefitPopoverController {
         this._activeFilter = 'all';
         this._lastState = null;
         this._dirty = true;
+        this._brandIcon = null;
+        try {
+            this._brandIcon = Gio.icon_new_for_string(
+                `${extensionDir}/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg`
+            );
+        } catch {
+            this._brandIcon = null;
+        }
 
         // CRITICAL: GNOME Shell PopupMenu.open() refuses to open if menu.isEmpty() is true!
         // Keep one lightweight placeholder item until first open triggers full lazy render.
@@ -231,17 +240,32 @@ class RefitPopoverController {
                 x_align: Clutter.ActorAlign.CENTER,
             }));
 
-            if (waitingInitial) {
+            const emptyBtns = createBox({ style_class: 'refit-actions-secondary', x_expand: true });
+            const openAppBtn = new St.Button({
+                style_class: 'refit-btn-secondary',
+                can_focus: true,
+                x_expand: true,
+                accessible_name: _('Open Refit'),
+                child: makeButtonContent('application-x-executable-symbolic', _('Open Refit')),
+            });
+            openAppBtn.connect('clicked', () => {
+                this._menu.close();
+                this._actions.onGui?.();
+            });
+            emptyBtns.add_child(openAppBtn);
+
+            if (waitingInitial || !state.busy) {
                 const checkNowBtn = new St.Button({
                     style_class: 'refit-btn-secondary',
                     can_focus: true,
-                    x_align: Clutter.ActorAlign.CENTER,
+                    x_expand: true,
                     accessible_name: _('Check Now'),
                     child: makeButtonContent('view-refresh-symbolic', _('Check Now')),
                 });
                 checkNowBtn.connect('clicked', () => this._actions.onRefresh?.());
-                empty.add_child(checkNowBtn);
+                emptyBtns.add_child(checkNowBtn);
             }
+            empty.add_child(emptyBtns);
 
             root.add_child(empty);
         }
@@ -292,7 +316,9 @@ class RefitPopoverController {
             style_class: badgeClass,
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
-            child: new St.Icon({ icon_name: badgeIcon, icon_size: 18 }),
+            child: this._brandIcon && !state.busy && !state.updating && hwCount === 0
+                ? new St.Icon({ gicon: this._brandIcon, icon_size: 28 })
+                : new St.Icon({ icon_name: badgeIcon, icon_size: 18 }),
         });
         row.add_child(badge);
 
@@ -439,8 +465,11 @@ class RefitPopoverController {
             can_focus: true,
             reactive: !state.updating,
             x_expand: true,
-            accessible_name: _('Silent Update'),
-            child: makeButtonContent('software-update-available-symbolic', state.updating ? _('Updating…') : _('Silent Update')),
+            accessible_name: _('Update in Background'),
+            child: makeButtonContent(
+                'software-update-available-symbolic',
+                state.updating ? _('Updating…') : _('Update in Background')
+            ),
         });
         silentBtn.connect('clicked', () => {
             this._menu.close();
@@ -454,8 +483,8 @@ class RefitPopoverController {
             style_class: 'refit-btn-secondary',
             can_focus: true,
             x_expand: true,
-            accessible_name: _('Open GUI'),
-            child: makeButtonContent('application-x-executable-symbolic', _('Open GUI')),
+            accessible_name: _('Open Refit'),
+            child: makeButtonContent('application-x-executable-symbolic', _('Open Refit')),
         });
         guiBtn.connect('clicked', () => {
             this._menu.close();
@@ -521,10 +550,12 @@ class RefitPanelIndicator extends PanelMenu.Button {
     _init(extensionDir, settings, actions, gettext) {
         super._init(0.5, 'Refit Updates');
         this._settings = settings;
-        this._popover = new RefitPopoverController(this.menu, settings, actions, gettext);
+        this._popover = new RefitPopoverController(extensionDir, this.menu, settings, actions, gettext);
 
         const iconPath = `${extensionDir}/icons/hicolor/scalable/status/refit-updates-symbolic.svg`;
+        const critPath = `${extensionDir}/icons/hicolor/scalable/status/refit-critical-symbolic.svg`;
         this._defaultIcon = Gio.icon_new_for_string(iconPath);
+        this._criticalIcon = Gio.icon_new_for_string(critPath);
 
         this._box = createBox({ style_class: 'refit-panel-box' });
         this._icon = new St.Icon({
@@ -563,8 +594,9 @@ class RefitPanelIndicator extends PanelMenu.Button {
         this.visible = !hideWhenEmpty || total > 0 || state.busy || state.updating || state.rebootRequired;
         this._countLabel.visible = showBadge && total > 0;
         this._countLabel.text = total > 0 ? String(total) : '';
-        this._criticalDot.visible = this._settings.get_boolean('show-critical-dot')
-            && (hasCritical || Boolean(state.rebootRequired));
+        const isUrgent = hasCritical || Boolean(state.rebootRequired);
+        this._icon.gicon = isUrgent ? this._criticalIcon : this._defaultIcon;
+        this._criticalDot.visible = this._settings.get_boolean('show-critical-dot') && isUrgent;
 
         if (state.busy || state.updating || waitingInitial)
             this._icon.add_style_class_name('refit-panel-busy');
@@ -598,7 +630,7 @@ class RefitQuickIndicator extends QuickSettings.SystemIndicator {
             toggleMode: false,
         });
         this._toggle.visible = true;
-        this._popover = new RefitPopoverController(this._toggle.menu, settings, actions, gettext, true);
+        this._popover = new RefitPopoverController(extensionDir, this._toggle.menu, settings, actions, gettext, true);
         this._toggle.connect('clicked', () => this._toggle.menu.toggle());
         this.quickSettingsItems.push(this._toggle);
     }

@@ -1,63 +1,131 @@
 <div align="center">
 
-# Refit
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/refit-banner.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/refit-banner.svg">
+  <img alt="Refit — Universal Linux Update Workstation" src="docs/assets/refit-banner.svg" width="100%">
+</picture>
 
-**Universal Linux Update Workstation, Theme & Xcursor Engine, Hardware Telemetry & System Harmony Observatory**
+<br/>
 
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
-[![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?logo=gnome&logoColor=white)](extension/metadata.json)
-[![GTK4 + Libadwaita](https://img.shields.io/badge/UI-GTK4_%2B_Libadwaita_%2B_Ratatui-8b5cf6)](#visual-tour)
-[![Rust](https://img.shields.io/badge/Engine-Rust_2024-f97316?logo=rust&logoColor=white)](Cargo.toml)
-[![Ecosystems](https://img.shields.io/badge/Package_Managers-42_Supported-10b981)](#42-supported-ecosystems)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-6366f1?style=for-the-badge)](LICENSE)
+[![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](extension/metadata.json)
+[![GTK4 + Libadwaita](https://img.shields.io/badge/UI-GTK4_%2B_Adwaita_%2B_TUI-8b5cf6?style=for-the-badge)](#visual-tour)
+[![Rust](https://img.shields.io/badge/Engine-Rust_2024-f97316?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
+[![Ecosystems](https://img.shields.io/badge/Package_Managers-42_Supported-10b981?style=for-the-badge)](#42-supported-ecosystems)
 
-**English** · **[Türkçe Dokümantasyon (README.tr.md)](docs/README.tr.md)** · **[Architecture & Security](docs/ARCHITECTURE.md)** · **[Security Policy](SECURITY.md)**
+<br/>
+
+**English** · **[Türkçe Kılavuz (README.tr.md)](docs/README.tr.md)** · **[Architecture & Security](docs/ARCHITECTURE.md)** · **[Security Policy](SECURITY.md)**
 
 </div>
 
 ---
 
-**Refit** unifies **42 Linux package managers, immutable OS updaters, developer toolchains, LVFS hardware firmware, and desktop icon/cursor/GTK/font packs** into a zero-stutter GNOME Shell extension (`refit@mo4tal.dev`), an adaptive **GTK4 + Libadwaita** desktop app (`refit-gui`), an adaptive **Ratatui** terminal UI (`refit-tui`), and an on-demand **Session D-Bus** daemon (`refitd`).
+## What is Refit?
 
-Beyond package updates, Refit inspects **low-level `/sys` & EDID hardware telemetry** and evaluates **28 cross-layer System Harmony invariants** (such as eliminating 60Hz → 165Hz login modeset blackouts across Early KMS, GDM, Mutter, and GTK4, verifying GPU PCIe lane width & Resizable BAR, and preserving custom `14×14 px` Xcursor sizes across upstream cursor theme updates).
+Updating Linux shouldn't mean juggling 5 different terminals, guessing whether your custom `14px` cursor pack will break, or wondering why your 165Hz monitor drops to 60Hz on login.
+
+**Refit** brings **42 Linux package managers, hardware firmware (`fwupd`), desktop icon/cursor/GTK/font packs, low-level hardware diagnostics, and 28 cross-layer System Harmony checks** into one clear, fast, rollback-safe workstation — with **zero background clutter** and **zero telemetry**.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧩 GNOME Shell Extension</h3>
+      <b>Always calm, never noisy.</b> Lives in your Top Bar or Quick Settings (GNOME 46–51), waits until startup settles, shows only real updates with our custom Refit status icon, and lets you update in the background or launch the full app in one click.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🖥️ Desktop App (<code>refit-gui</code>)</h3>
+      <b>Adaptive GTK4 + Libadwaita workstation.</b> Works on <i>any</i> Linux desktop (GNOME, KDE, Hyprland, Sway, Cosmic). Features a live sidebar System Health card, plain-language badges, drag-resizable inspector, and live raw output drawer.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⌨️ Terminal UI (<code>refit-tui</code>)</h3>
+      <b>Fast Ratatui interface over SSH or local terminal.</b> Full mouse &amp; Vim-style keyboard navigation, sidebar system status box, single or batch updates, package pinning, rollback, and <code>NO_COLOR=1</code> accessibility support.
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ On-Demand Engine (<code>refitd</code>)</h3>
+      <b>Zero standing root daemon.</b> Starts on demand over Session D-Bus (<code>dev.mo4tal.Refit</code>), scans at Linux <code>SCHED_IDLE</code> + <code>IOPRIO_CLASS_IDLE</code> so 165Hz/240Hz desktops never drop a frame, and creates automatic rollback checkpoints.
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Visual Tour
 
-### 1. Adaptive Overview & Drag-Resizable Inspector (`refit-gui`)
-4-card live system health strip, semantic version bump pills, partial-upgrade locks for system packages, per-package **Hold/Pin**, and a freely drag-resizable detail pane with zero horizontal scrolling.
+### 1. Overview, Live System Health Card & Resizable Inspector (`refit-gui`)
+Everything you need at a glance: a **Sidebar System Health Card** (root `/` usage bar, `/boot` space, snapshot readiness, active sources), clear non-alarming badges, plain-language update types, partial-upgrade safety locks for OS packages, and a freely drag-resizable detail inspector.
 
-![Refit Overview and Resizable Detail Inspector](docs/assets/01-overview-split.png)
+<p align="center">
+  <img src="docs/assets/01-overview-split.png" alt="Refit Overview, System Health Card and Resizable Inspector" width="100%">
+</p>
 
-### 2. Icon, Xcursor (`14px` Pixel Synthesis), GTK/Shell Theme & Font Engine
-Tracks both **active desktop selections** and **all installed local packs** (`~/.local/share/icons`, `~/.icons`, `~/.local/share/themes`, `~/.local/share/fonts`) using `git ls-remote`, Git Blob SHA-1 (`git hash-object`), and GitHub Releases — with 1-click updates, `.tar.zst` rollback backups, and automatic custom Xcursor pixel-size synthesis.
+---
 
-![Refit Icon, Xcursor and Theme Observatory](docs/assets/02-themes-xcursor.png)
+### 2. Icon, Custom-Size Xcursor (`14px` Synthesis), GTK/Shell Theme & Font Engine
+Monitors both your **active selections** and **all locally installed packs** (`~/.local/share/icons`, `~/.icons`, `~/.local/share/themes`, `~/.local/share/fonts`) using `git ls-remote`, Git Blob SHA-1 (`git hash-object`), and GitHub Releases — with **1-click updates**, automatic `.tar.zst` rollback backups, and **lossless custom pixel-size Xcursor synthesis**.
+
+<p align="center">
+  <img src="docs/assets/02-themes-xcursor.png" alt="Refit Icon, Xcursor and Theme Observatory" width="100%">
+</p>
+
+---
 
 ### 3. Low-Level Hardware, DRM/EDID, NVMe, 2.4GHz Wireless & Bluetooth Telemetry
-Pure-Rust EDID 1.3/1.4 monitor decoding, GPU PCIe GT/s & lane width, VRAM & Resizable BAR/SAM aperture, NVMe controller firmware revisions, USB link speeds & autosuspend states, Bluetooth audio profiles & battery levels, and missing kernel/Vulkan/VA-API driver diagnostics.
+Pure-Rust EDID 1.3/1.4 monitor decoding, GPU PCIe GT/s &amp; lane width, VRAM &amp; Resizable BAR/SAM aperture, NVMe firmware revisions, wired USB &amp; 2.4GHz wireless receiver speeds/autosuspend, Bluetooth audio profiles &amp; battery levels, and missing kernel/Vulkan/VA-API driver diagnostics.
 
-![Refit Hardware and Driver Telemetry](docs/assets/03-hardware-telemetry.png)
+<p align="center">
+  <img src="docs/assets/03-hardware-telemetry.png" alt="Refit Hardware and Driver Telemetry" width="100%">
+</p>
+
+---
 
 ### 4. 28-Rule Cross-Layer System Harmony Engine
-Audits 2,400+ hardware/session/distro permutations across display refresh rates (EDID ↔ GDM ↔ Session ↔ GTK4 ↔ Kernel KMS), Xcursor nominal pixel sizes, icon `Inherits=` fallback chains, Flatpak `~/.icons` sandbox visibility, USB 2.4GHz dongle autosuspend, `vm.max_map_count`, `inotify`, `zram`, Secure Boot, and `/boot` integrity — with backed-up 1-click fixes.
+Audits 2,400+ hardware/session/distro permutations across display refresh rates (`EDID ↔ GDM ↔ Session ↔ GTK4 ↔ Kernel KMS`), Xcursor nominal pixel sizes, icon `Inherits=` fallback chains, Flatpak `~/.icons` sandbox visibility, USB 2.4GHz dongle autosuspend, `vm.max_map_count`, `inotify`, `zram`, Secure Boot, and `/boot` integrity — with **backed-up 1-click fixes**.
 
-![Refit System Harmony Matrix](docs/assets/04-system-harmony.png)
+<p align="center">
+  <img src="docs/assets/04-system-harmony.png" alt="Refit System Harmony Matrix" width="100%">
+</p>
 
-### 5. 42 Auto-Detected Package Managers & Individual Controls
-Every supported OS, container, runtime, firmware, and language package manager is probed in `< 3 ms` (zero child processes), exposing exact binary, config, and cache paths with individual ON/OFF switches.
+---
 
-![Refit 42-Provider Catalog](docs/assets/05-providers-catalog.png)
+### 5. Installed Sources First — Clean 42-Ecosystem Manager
+Only package managers actually installed on your machine appear at the top with individual ON/OFF switches. The remaining supported distros/ecosystems stay neatly collapsed below so you never wonder why an uninstalled manager looks "active".
+
+<p align="center">
+  <img src="docs/assets/05-providers-catalog.png" alt="Refit Installed Package Managers Catalog" width="100%">
+</p>
+
+---
 
 ### 6. Live 4 KiB Raw Byte Stream & Automated Self-Healing Drawer
-Concurrent `stdout`/`stderr` raw 4 KiB chunk streaming (`Stdio::null()` prevents invisible TTY prompt hangs) paired with a 12-class failure root-cause analyzer and automatic recovery.
+Concurrent `stdout`/`stderr` raw streaming (`Stdio::null()` prevents blind TTY prompt hangs forever) paired with a 12-class root-cause diagnostic engine and automatic recovery.
 
-![Refit Live Raw Log and Self-Healing Drawer](docs/assets/06-live-raw-log.png)
+<p align="center">
+  <img src="docs/assets/06-live-raw-log.png" alt="Refit Live Raw Log and Self-Healing Drawer" width="100%">
+</p>
+
+---
 
 ### 7. Adaptive 4-Breakpoint Terminal UI (`refit-tui`)
-Full keyboard & mouse navigation, single-item (`U`) or batch (`u`) execution, package pinning (`p`), provider toggles (`Space`), live log view (`l`), and checkpoint rollback (`R`) — including full `NO_COLOR=1` accessibility support.
+Includes the same structured **System Status** panel, clear `[x]` / `[=]` / `[P]` markers, mouse &amp; keyboard controls, single (`U`) or batch (`u`) updates, rollback (`R`), and full `NO_COLOR=1` accessibility.
 
-![Refit Adaptive Terminal UI](docs/assets/07-tui-terminal.svg)
+<p align="center">
+  <img src="docs/assets/07-tui-terminal.svg" alt="Refit Adaptive Terminal UI" width="100%">
+</p>
+
+---
+
+## Plain-Language Design Decisions
+
+| Question | How Refit Handles It |
+| :--- | :--- |
+| **Why do some OS packages have a lock icon instead of a checkbox?** | On rolling distributions (Arch, CachyOS, Manjaro, Tumbleweed), partially upgrading a single system library or kernel can leave the system unbootable. Refit locks OS repository packages into a safe atomic batch. |
+| **Will updating my custom `14px` cursor theme wipe out the `14px` size?** | No. Refit parses raw `"Xcur"` binaries in pure Rust, synthesizes missing custom sizes with premultiplied-alpha area-box resampling while preserving animation delays &amp; hotspots, and backs up the previous theme as `.tar.zst`. |
+| **Do the other 30+ unsupported package managers slow down scans?** | Never. Every provider is probed in `< 3 ms` via filesystem checks with zero child processes; only installed and enabled sources are scanned. |
+| **What if an update goes wrong?** | Before applying updates, Refit records a rollback checkpoint (Snapper/Timeshift snapshot reference, `.tar.zst` theme archives, and package versions) so you can revert cleanly from History. |
 
 ---
 
@@ -66,7 +134,7 @@ Full keyboard & mouse navigation, single-item (`U`) or batch (`u`) execution, pa
 ```mermaid
 flowchart TB
     subgraph Shell["GNOME Shell 46–51 (refit@mo4tal.dev)"]
-        Ext["Top Bar / Quick Settings Indicator\nSmart Boot Gate + Consolidated Notifications"]
+        Ext["Top Bar / Quick Settings Indicator\nCustom Refit Icon · Smart Boot Gate · Calm Notifications"]
         Prefs["4-Page Libadwaita Preferences\nLive D-Bus & Path Diagnostics"]
     end
 
@@ -87,37 +155,20 @@ flowchart TB
 ```
 
 ### Dual-Mode Flexibility
-1. **Standalone Extension Mode:** Works immediately as a pure EGO-compliant GNOME Shell extension with zero external binaries required.
-2. **Full Engine Mode (Recommended):** Installing the Rust companion registers `dev.mo4tal.Refit` for on-demand Session D-Bus activation — offloading all scanning, SQLite snapshot caching, theme/cursor binary synthesis, checkpointing, and GUI/TUI execution out of GNOME Shell (`0 ms` frame jitter).
-
----
-
-## Key Engineering Highlights
-
-### Lossless Custom Xcursor Size Synthesis (`theme_updater.rs`)
-Many Linux users customize cursor packs with non-standard nominal sizes (e.g. `14×14 px` in `*-14` themes), whereas upstream GitHub Release tarballs typically ship `[22, 24, 28, 32, 40, 48, 56, 64, 72, 80, 88, 96]`.
-- Refit parses raw `"Xcur"` binaries (`0xfffd0002` ARGB32 chunks, multi-frame animation delays, and `xhot`/`yhot` coordinates) in **pure Rust**.
-- During an archive update, Refit verifies Zip-Slip and symlink containment, synthesizes missing custom sizes from the crispest donor frame using **premultiplied-alpha area-box resampling**, backs up the previous theme as `.tar.zst`, swaps directories atomically, and records `.refit-manifest.json`.
-
-### Zero-Rate-Limit Icon & Theme Update Detection (`themes.rs`)
-- Uses `git ls-remote` (`HEAD` & `--tags --refs`) and pure-Rust **Git Blob SHA-1** (`git hash-object` standard) instead of `mtime` date guessing or unauthenticated 60-req/hr GitHub REST calls.
-- Protects dynamically generated local accent/wallpaper GTK themes (`rewaita*`, `matugen*`, `gradience*`, `*-gtk-*-dark/light`) from accidental remote overwrite.
-
-### Zero-Stutter Background Scanning & Zero-Hang Execution
-- Worker threads apply Linux `SCHED_IDLE` CPU scheduling and `IOPRIO_CLASS_IDLE` disk I/O priority so background scans never drop a single 165Hz/240Hz desktop frame.
-- Child update processes run with `Stdio::null()`, explicit non-interactive flags (`--noconfirm`, `--noninteractive`, `Dpkg::Options::=--force-confdef`), and graphical Polkit (`pkexec` auto-resolved across `/run/wrappers/bin/pkexec` on NixOS and `/usr/bin/pkexec` on FHS distros) — eliminating blind stdin hangs permanently.
+1. **Standalone Extension Mode:** Works immediately as a 100% EGO-compliant GNOME Shell extension with zero external binaries required.
+2. **Full Engine Mode (Recommended):** Installing the Rust companion registers `dev.mo4tal.Refit` for on-demand Session D-Bus activation — offloading scanning, SQLite snapshot caching, theme/cursor binary synthesis, checkpoints, and GUI/TUI execution out of GNOME Shell (`0 ms` frame jitter).
 
 ---
 
 ## 42 Supported Ecosystems
 
-| Category | Supported Providers & Engines |
+| Category | Supported Providers &amp; Engines |
 | :--- | :--- |
-| **OS & Immutable System (15)** | `pacman` (`checkupdates`), `apt`, `dnf5`, `dnf`, `rpm-ostree` (Silverblue/Bazzite), `bootc`, `zypper` (Tumbleweed `dup` / Leap `up`), `xbps` (Void), `apk` (Alpine/Chimera), `emerge` (Gentoo), `eopkg` (Solus), `nixos` (`nixos-rebuild`), plus AUR helpers `paru`, `yay`, `pikaur` |
-| **Universal Apps & Sandboxes (8)** | `flatpak`, `flatpak-unused` (unused runtime hygiene), `snap` (direct `/run/snapd.socket` HTTP), `brew` (Homebrew/Linuxbrew), `nix` (`nix profile` / `nix-env`), `guix`, `appimage`, `widevine` |
-| **Toolchain & Runtime Managers (4)** | `mise`, `asdf`, `rustup`, `volta` |
+| **OS &amp; Immutable System (15)** | `pacman` (`checkupdates`), `apt`, `dnf5`, `dnf`, `rpm-ostree` (Silverblue/Bazzite), `bootc`, `zypper` (Tumbleweed `dup` / Leap `up`), `xbps` (Void), `apk` (Alpine/Chimera), `emerge` (Gentoo), `eopkg` (Solus), `nixos` (`nixos-rebuild`), plus AUR helpers `paru`, `yay`, `pikaur` |
+| **Universal Apps &amp; Sandboxes (8)** | `flatpak`, `flatpak-unused` (unused runtime hygiene), `snap` (direct `/run/snapd.socket` HTTP), `brew` (Homebrew/Linuxbrew), `nix` (`nix profile` / `nix-env`), `guix`, `appimage`, `widevine` |
+| **Toolchain &amp; Runtime Managers (4)** | `mise`, `asdf`, `rustup`, `volta` |
 | **Developer CLI Ecosystems (12)** | `bun`, `npm` (filters OS-owned `/usr/lib/node_modules`), `pnpm`, `yarn`, `deno`, `cargo` (`.crates2.json`), `uv`, `pipx`, `conda` / `mamba` / `micromamba`, `gem`, `composer`, `dotnet` |
-| **Firmware & Desktop Appearance (3)** | `fwupd` / LVFS, `hatter` (atomic multi-variant icon engine), `desktop-themes` (universal Icon, Xcursor, GTK/Shell & Font engine) |
+| **Firmware &amp; Desktop Appearance (3)** | `fwupd` / LVFS, `hatter` (atomic multi-variant icon engine), `desktop-themes` (universal Icon, Xcursor, GTK/Shell &amp; Font engine) |
 
 ---
 
@@ -166,21 +217,21 @@ sudo zypper install -y cargo rust gcc pkg-config gtk4-devel libadwaita-devel sql
 - **NixOS:** Run inside a `nix-shell -p rustc cargo pkg-config gtk4 libadwaita sqlite gettext glib zip zstd` environment; Refit automatically resolves `/run/wrappers/bin/pkexec` and `/run/current-system/sw/bin/*`.
 </details>
 
-### Build & Install (User Companion + GNOME Shell Extension)
+### Build &amp; Install (User Companion + Desktop Icons + GNOME Extension)
 
 ```bash
 git clone https://github.com/mo4tal/refit.git
 cd refit
 
-# Build release binaries, compile GSettings schemas & locales, pass EGO gate, and install to ~/.local
+# Builds release binaries, installs custom Refit app/symbolic icons, compiles schemas/locales, passes EGO gate, and installs to ~/.local
 make install
 ```
 
-> **Note (Wayland):** Log out and log back in once so GNOME Shell discovers `refit@mo4tal.dev`, then enable it with:
+> **Tip (Wayland):** Log out and log back in once so GNOME Shell loads `refit@mo4tal.dev`, then run:
 > ```bash
 > gnome-extensions enable refit@mo4tal.dev
 > ```
-> You can also launch `refit-gui` (from your app grid as **Refit**) or `refit-tui` immediately on ANY desktop environment (GNOME, KDE Plasma, Hyprland, Sway, Cosmic, Niri) without even needing GNOME Shell!
+> You can launch `refit-gui` (from your app launcher as **Refit**) or `refit-tui` right away on **any** desktop environment (GNOME, KDE Plasma, Hyprland, Sway, Cosmic, Niri).
 
 ### Optional: Arch `PKGBUILD`
 ```bash
@@ -195,38 +246,32 @@ make uninstall
 
 ---
 
-## CLI & Verification Suite
+## CLI, Verification &amp; Shortcuts
 
 ```bash
-# Launch adaptive GTK4 + Libadwaita desktop app
-refit-gui
-
-# Launch adaptive 4-breakpoint terminal UI
-refit-tui
-
-# Run full read-only test & EGO compliance suite (44 GJS tests + 24 Rust tests + self-tests)
-make verify-all
+refit-gui          # Launch GTK4 + Libadwaita desktop app
+refit-tui          # Launch adaptive terminal UI
+make verify-all    # Run full test suite (54 GJS tests + 26 Rust tests + EGO gate + self-tests)
 ```
-
-### Keyboard Shortcuts
 
 | Interface | Shortcut | Action |
 | :--- | :--- | :--- |
-| **`refit-gui`** | `Ctrl+R` / `Ctrl+F` / `Ctrl+L` / `Ctrl+Q` | Rescan All / Search / Toggle Live Raw Log Drawer / Quit |
+| **`refit-gui`** | `Ctrl+R` / `Ctrl+F` / `Ctrl+L` / `Ctrl+Q` | Rescan All / Search / Toggle Live Output Drawer / Quit |
 | **`refit-tui`** | `j` / `k` or `↑` / `↓` (or Mouse) | Navigate items |
-| **`refit-tui`** | `Space` | Toggle package selection OR enable/disable provider in tab `7` |
+| **`refit-tui`** | `Space` | Toggle package selection OR toggle installed provider in tab `7` |
 | **`refit-tui`** | `u` / `U` | Update all selected (`u`) OR update only highlighted item (`U`) |
-| **`refit-tui`** | `p` | Pin / Hold (skip) highlighted package |
-| **`refit-tui`** | `1`..`8` / `l` / `R` / `/` | Switch tabs / Live Raw Log / Rollback Checkpoint / Search |
+| **`refit-tui`** | `p` | Hold/Skip highlighted package |
+| **`refit-tui`** | `1`..`8` / `l` / `R` / `/` / `?` | Switch tabs / Live Raw Log / Rollback / Search / Help |
 
 ---
 
-## Standard XDG Paths & Privacy
+## Standard XDG Paths &amp; Privacy
 
-Refit never scatters files in `$HOME` root and never transmits telemetry:
-- **User Config:** `~/.config/refit/settings.json` & `assets.json`
-- **SQLite Snapshot & Run Index:** `~/.cache/refit/refit.db`
-- **Rollback Checkpoints (`0700`):** `~/.local/state/refit/checkpoints/` (includes `.tar.zst` theme/cursor archives)
+Refit keeps your `$HOME` root completely clean and transmits **zero telemetry**:
+- **User Config:** `~/.config/refit/settings.json` &amp; `assets.json`
+- **App &amp; Symbolic Icons:** `~/.local/share/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg`
+- **SQLite Cache &amp; Run Index:** `~/.cache/refit/refit.db`
+- **Rollback Checkpoints (`0700`):** `~/.local/state/refit/checkpoints/`
 - **Lossless Raw Logs (`0700`):** `~/.local/state/refit/runs/<run-id>/raw.log`
 
 ---

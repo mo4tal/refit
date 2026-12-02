@@ -1,64 +1,119 @@
 <div align="center">
 
-# Refit — Türkçe Kılavuz
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/refit-banner-tr.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/refit-banner-tr.svg">
+  <img alt="Refit — Evrensel Linux Güncelleme İstasyonu" src="assets/refit-banner-tr.svg" width="100%">
+</picture>
 
-**Evrensel Linux Güncelleme İstasyonu, İkon & Özel Boyutlu Xcursor Motoru, Donanım Telemetrisi ve Sistem Uyumu Gözlemevi**
+<br/>
 
-**[English README](../README.md)** · **[Teknik Mimari](ARCHITECTURE.md)** · **[Güvenlik Politikası](../SECURITY.md)** · **[Lisans (GPL-3.0+)](../LICENSE)**
+[![Lisans: GPL-3.0+](https://img.shields.io/badge/Lisans-GPL--3.0+-6366f1?style=for-the-badge)](../LICENSE)
+[![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](../extension/metadata.json)
+[![GTK4 + Libadwaita](https://img.shields.io/badge/Aray%C3%BCz-GTK4_%2B_Adwaita_%2B_TUI-8b5cf6?style=for-the-badge)](#ekran-görüntüleri)
+[![Rust](https://img.shields.io/badge/Motor-Rust_2024-f97316?style=for-the-badge&logo=rust&logoColor=white)](../Cargo.toml)
+[![Ekosistem](https://img.shields.io/badge/Paket_Y%C3%B6neticisi-42_Destekli-10b981?style=for-the-badge)](../README.md#42-supported-ecosystems)
+
+<br/>
+
+**[English README](../README.md)** · **Türkçe Kılavuz** · **[Teknik Mimari](ARCHITECTURE.md)** · **[Güvenlik Politikası](../SECURITY.md)**
 
 </div>
 
 ---
 
-**Refit**, Linux üzerindeki **42 farklı paket yöneticisini, atomik/değişmez (immutable) sistem güncelleyicilerini, geliştirici araç zincirlerini, LVFS donanım yazılımlarını ve masaüstü ikon/imleç/GTK/font paketlerini** tek bir çatı altında birleştirir:
-- **GNOME Shell 46–51 Uzantısı (`refit@mo4tal.dev`):** Üst çubuk veya Hızlı Ayarlar yerleşimi, akıllı açılış kapısı (Smart Boot Gate) ve tekilleştirilmiş bildirimler (`0 ms` kompozitör takılması).
-- **`refit-gui` (GTK4 + Libadwaita):** Sürüklenebilir detay bölmesi (`GtkPaned`), 4'lü canlı sistem özet kartları, genişletilebilir `AdwExpanderRow` teknik denetçileri ve 4 KiB canlı ham çıktı çekmecesi (GNOME dışında KDE, Hyprland, Sway, Cosmic vb. tüm masaüstlerinde de bağımsız çalışır).
-- **`refit-tui` (Ratatui + Crossterm):** 4 kırılım noktalı uyarlanabilir terminal arayüzü, fare ve klavye desteği, tekil (`U`) veya toplu (`u`) kurulum, paket sabitleme (`p`) ve `NO_COLOR=1` erişilebilirlik modu.
-- **`refitd` (Session D-Bus Servisi):** İsteğe bağlı (on-demand) başlayan arka plan motoru.
+## Refit Nedir?
+
+Linux kullanırken sistem paketleri, Flatpak, AUR, geliştirici araçları, donanım yazılımları ve özel ikon/imleç paketleri için ayrı ayrı terminal komutları takip etmek zorunda kalmamak için tasarlandı.
+
+**Refit**, **42 farklı paket yöneticisini, donanım yazılımlarını (`fwupd`), masaüstü ikon/imleç/GTK/yazı tipi paketlerini, düşük seviye donanım tanısını ve 28 kurallı Sistem Uyumu denetimini** tek bir sade, anlaşılır ve geri alınabilir merkezde toplar — **sıfır telemetri**, **sıfır arka plan ağırlığı**.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🧩 GNOME Shell Uzantısı</h3>
+      <b>Sakin ve göz yormayan gösterge.</b> Üst çubukta veya Hızlı Ayarlar içinde yaşar (GNOME 46–51), özel Refit durum simgesiyle yalnızca gerçek güncellemelerde haber verir; tek tıkla arka planda günceller veya Refit uygulamasını açar.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🖥️ Masaüstü Uygulaması (<code>refit-gui</code>)</h3>
+      <b>Modern GTK4 + Libadwaita arayüzü.</b> GNOME dışında KDE, Hyprland, Sway, Cosmic dahil tüm masaüstlerinde çalışır. Sol altta düzenli Sistem Durumu kartı, sade Türkçe etiketler, sürüklenebilir detay paneli ve canlı çıktı çekmecesi sunar.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⌨️ Terminal Arayüzü (<code>refit-tui</code>)</h3>
+      <b>Hızlı Ratatui terminal uygulaması.</b> SSH veya yerel terminalde tam fare ve klavye desteği, sol altta Sistem Durumu kutusu, tekil (<code>U</code>) veya toplu (<code>u</code>) güncelleme, sabitleme (<code>p</code>), geri dönüş (<code>R</code>) ve <code>NO_COLOR=1</code> erişilebilirlik modu.
+    </td>
+    <td width="50%" valign="top">
+      <h3>⚡ İsteğe Bağlı Motor (<code>refitd</code>)</h3>
+      <b>Sürekli çalışan root servisi yok.</b> Yalnızca gerektiğinde Session D-Bus üzerinden (<code>dev.mo4tal.Refit</code>) uyanır, <code>SCHED_IDLE</code> önceliğiyle 165Hz/240Hz masaüstünü hiç takmadan tarar ve güncelleme öncesi otomatik yedek alır.
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Ekran Görüntüleri
 
-### 1. Genel Bakış Şeridi ve Sürüklenebilir Detay Denetçisi
-![Genel Bakış ve Sürüklenebilir Detay Paneli](assets/01-overview-split.png)
+### 1. Genel Bakış, Sol Alt Sistem Durumu Kartı ve Sürüklenebilir Detay Paneli
+Sol altta **Kök Disk (`/`) doluluk çubuğu, `/boot` alanı, sistem yedeği (Snapper/Timeshift) ve etkin paket kaynaklarını** tek bakışta gösteren düzenli Sistem Durumu kartı; sade Türkçe güncelleme etiketleri ve güvenlik kilidi açıklamaları.
 
-### 2. İkon, Özel Boyutlu Xcursor (`14px` Sentez), Tema ve Font Motoru
-![İkon, Xcursor ve Tema Denetçisi](assets/02-themes-xcursor.png)
+<p align="center">
+  <img src="assets/01-overview-split.png" alt="Genel Bakış, Sistem Durumu Kartı ve Detay Paneli" width="100%">
+</p>
+
+### 2. İkon, Özel Boyutlu Xcursor (`14px` Sentez), Tema ve Yazı Tipi Motoru
+Yalnızca o an seçili temaları değil, `~/.local/share/icons`, `~/.icons`, `~/.local/share/themes` ve `~/.local/share/fonts` altındaki tüm kurulu paketleri izler; özel küçük imleç boyutlarını (`14px` vb.) güncelleme sırasında kayıpsız korur ve `.tar.zst` geri dönüş yedeği alır.
+
+<p align="center">
+  <img src="assets/02-themes-xcursor.png" alt="İkon, Xcursor ve Tema Denetçisi" width="100%">
+</p>
 
 ### 3. Düşük Seviye Donanım, DRM/EDID, NVMe, 2.4GHz Kablosuz ve Bluetooth Telemetrisi
-![Donanım ve Sürücü Telemetrisi](assets/03-hardware-telemetry.png)
+Ekran EDID tavanı, GPU PCIe hat hızı ve Resizable BAR, NVMe firmware revizyonu, kablolu/2.4GHz USB alıcıları ve Bluetooth cihaz pil/profil bilgileri.
 
-### 4. 28 Kurallı Çok Katmanlı Sistem Uyumu Motoru (165Hz+ Akıcılık & Denetim)
-![Sistem Uyumu Matrisi](assets/04-system-harmony.png)
+<p align="center">
+  <img src="assets/03-hardware-telemetry.png" alt="Donanım ve Sürücü Telemetrisi" width="100%">
+</p>
 
-### 5. Otomatik Algılanan 42 Paket Yöneticisi Kataloğu
-![42 Paket Yöneticisi Kataloğu](assets/05-providers-catalog.png)
+### 4. 28 Kurallı Çok Katmanlı Sistem Uyumu Motoru
+GDM giriş ekranı ile oturum yenileme hızı eşitlemesi (`60Hz → 165Hz` ekran kararmasını önleme), imleç boyut uyumu, Flatpak `~/.icons` erişimi, çekirdek bellek/izleyici sınırları ve `/boot` bütünlüğü — tek tıkla yedekli onarım ile.
+
+<p align="center">
+  <img src="assets/04-system-harmony.png" alt="Sistem Uyumu Matrisi" width="100%">
+</p>
+
+### 5. Önce Kurulu Kaynaklar — Temiz 42 Ekosistem Yöneticisi
+Yalnızca bilgisayarınızda kurulu olan paket yöneticileri en üstte aç/kapat anahtarlarıyla görünür; diğer Linux dağıtımlarına ait 30+ kaynak kafa karıştırmadan altta kapalı bölümde tutulur.
+
+<p align="center">
+  <img src="assets/05-providers-catalog.png" alt="Kurulu Paket Yöneticileri Kataloğu" width="100%">
+</p>
 
 ### 6. Canlı 4 KiB Ham Çıktı Akışı ve Otomatik Hata Tanı Çekmecesi
-![Canlı Ham Çıktı ve Otomatik Tanı](assets/06-live-raw-log.png)
+Güncelleme komutlarının gerçek zamanlı çıktısını kilitlenmeden gösterir ve olası hataları 12 sınıfta otomatik analiz eder.
+
+<p align="center">
+  <img src="assets/06-live-raw-log.png" alt="Canlı Ham Çıktı ve Otomatik Tanı" width="100%">
+</p>
 
 ### 7. Uyarlanabilir Terminal Arayüzü (`refit-tui`)
-![Refit Terminal Arayüzü](assets/07-tui-terminal.svg)
+Sol altta aynı düzenli **Sistem Durumu** kutusu, açık `[x]` / `[=]` / `[P]` işaretçileri ve net Türkçe ayrıntılar.
+
+<p align="center">
+  <img src="assets/07-tui-terminal.svg" alt="Refit Terminal Arayüzü" width="100%">
+</p>
 
 ---
 
-## Öne Çıkan Özellikler
+## Sık Sorulanlar
 
-### 1. İkon ve Özel Piksel Boyutlu Xcursor Güncelleme Motoru
-- Yalnızca o an seçili temaları değil; `~/.local/share/icons`, `~/.icons`, `~/.local/share/themes`, `~/.themes` ve `~/.local/share/fonts` altındaki **tüm kurulu paketleri** denetler.
-- **Sıfır Tahmin (`git ls-remote` + Git Blob SHA-1):** Klasör değiştirilme tarihine (`mtime`) bakmaz ve GitHub'ın saatlik 60 istekli REST API sınırına takılmaz; tam commit SHA-1 ve `git hash-object` içerik özetleriyle kesin sürüm farkı çıkarır.
-- **Kayıpsız `14×14 px` Xcursor Sentezi:** Yukarı akış sürümlerinde (`22px..96px`) bulunmayan özel küçük imleç boyutlarını (ör. `*-14` paketlerindeki `14px` kareler), çok kareli animasyon gecikmelerini ve odak (`xhot`/`yhot`) noktalarını koruyarak saf Rust ile otomatik sentezler.
-- **`.tar.zst` Geri Dönüş Yedeği:** Her tema/imleç güncellemesinden önce mevcut klasör `.tar.zst` olarak yedeklenir; tek tıkla önceki haline döndürülebilir.
-
-### 2. Düşük Seviye Donanım ve Sürücü Analizi
-- **Saf Rust EDID Ekran Kod Çözücü:** Harici komut çalıştırmadan `/sys/class/drm/*/edid` üzerinden monitör üreticisini, modelini, fiziksel cm/inç boyutunu, üretim yılını ve DRM modlarını okur.
-- **GPU & PCIe:** Anlık/maksimum PCIe hat hızı ve genişliği (`GT/s ×16`), VRAM kullanımı, Resizable BAR / SAM açıklığı, sıcaklık, güç tüketimi, Vulkan ICD ve VA-API sürücü bütünlüğü.
-- **NVMe, USB 2.4GHz & Bluetooth:** NVMe SSD gerçek donanım firmware revizyonu ve sıcaklığı, kablolu USB ve 2.4GHz kablosuz dongle (`Logitech Bolt/Unifying/Lightspeed`, `Keychron Link`, vb.) hat hızı ve `autosuspend` durumu, Bluetooth kulaklık/çevre birimi ses profilleri ve pil yüzdesi.
-
-### 3. 28 Kurallı Sistem Uyumu Motoru (2.400+ Senaryo)
-- **Kesintisiz Yüksek Hz (144Hz/165Hz/240Hz) Geçişi:** Erken çekirdek KMS (`video=`), GDM giriş ekranı (`monitors.xml`), masaüstü oturumu, monitör EDID tavanı ve GTK4/Wayland kare saatini çapraz denetler; oturum açılışında 60Hz → 165Hz ekran kararmasını tek tıkla yedekli olarak onarır.
-- **Masaüstü & Çekirdek Tutarlılığı:** Aktif imleç `cursor-size` doğal piksel uyumu, ikon `Inherits=` miras zinciri eksiksizliği, Flatpak `~/.icons` / `xdg-data/icons` kum havuzu erişimi, `vm.max_map_count`, `fs.inotify.max_user_watches`, `zram`/swap, Secure Boot ve `/boot` 0-bayt imaj koruması.
+- **Bazı sistem paketlerinin yanında neden kilit simgesi var?**
+  Arch / CachyOS / Tumbleweed gibi yuvarlanan dağıtımlarda tek bir çekirdek veya sistem kütüphanesini yarım güncellemek (`partial upgrade`) sistemin açılmamasına yol açabilir. Refit bu paketleri güvenlik için birlikte günceller.
+- **Özel `14px` imleç paketim güncellenince bozulur mu?**
+  Hayır. Refit saf Rust ile Xcursor ikili dosyalarını ayrıştırır, kaynak arşivde olmayan `14px` gibi özel boyutları animasyon gecikmeleriyle birlikte kayıpsız yeniden üretir ve eskisini `.tar.zst` olarak yedekler.
+- **Güncelleme sonrası sorun çıkarsa ne yaparım?**
+  *Geçmiş ve Geri Dönüş* sekmesinden her güncelleme öncesinde otomatik oluşturulan geri dönüş noktasına (Snapper / tema yedeği / sürüm kaydı) tek tıkla dönebilirsiniz.
 
 ---
 
@@ -68,12 +123,12 @@
 git clone https://github.com/mo4tal/refit.git
 cd refit
 
-# Tüm Rust bileşenlerini derler, EGO paketini üretir ve ~/.local altına kurar:
+# Rust bileşenlerini derler, özel Refit logosunu kurar, EGO paketini üretir ve ~/.local altına yükler:
 make install
 ```
 
-- **GNOME Wayland Kullanıcıları:** Uzantının kabuk tarafından ilk kez tanınması için oturumu bir kez kapatıp açın ve `gnome-extensions enable refit@mo4tal.dev` komutunu çalıştırın.
-- **Diğer Masaüstü Ortamları (KDE, Hyprland, Sway vb.):** Oturum kapatmadan doğrudan `refit-gui` veya `refit-tui` komutlarıyla tüm özellikleri kullanabilirsiniz.
+- **GNOME Wayland Kullanıcıları:** Uzantının ilk kez tanınması için oturumu bir kez kapatıp açın ve `gnome-extensions enable refit@mo4tal.dev` komutunu çalıştırın.
+- **Diğer Masaüstü Ortamları (KDE, Hyprland, Sway vb.):** Oturum kapatmadan doğrudan `refit-gui` (uygulama menüsünde **Refit**) veya `refit-tui` ile hemen kullanabilirsiniz.
 
 ### Kaldırma
 ```bash

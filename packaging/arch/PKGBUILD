@@ -24,4 +24,6 @@ package() {
   install -Dm644 packaging/polkit/dev.mo4tal.Refit.policy "$pkgdir/usr/share/polkit-1/actions/dev.mo4tal.Refit.policy"
   install -Dm644 packaging/dbus/dev.mo4tal.Refit.service "$pkgdir/usr/share/dbus-1/services/dev.mo4tal.Refit.service"
   install -Dm644 packaging/desktop/dev.mo4tal.Refit.Gui.desktop "$pkgdir/usr/share/applications/dev.mo4tal.Refit.Gui.desktop"
+  install -Dm644 packaging/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg"
+  install -Dm644 packaging/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg"
 }

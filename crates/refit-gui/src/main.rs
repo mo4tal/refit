@@ -32,6 +32,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 const APP_ID: &str = "dev.mo4tal.Refit.Gui";
+const REFIT_LOGO_SVG: &[u8] = include_bytes!("../../../packaging/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg");
 
 const APP_CSS: &str = r#"
 .refit-pill {
@@ -59,7 +60,57 @@ const APP_CSS: &str = r#"
 }
 .refit-pill-muted {
     background-color: alpha(currentColor, 0.08);
-    opacity: 0.72;
+    opacity: 0.76;
+}
+.refit-sidebar-card {
+    border-radius: 14px;
+    padding: 11px 12px;
+    background-color: alpha(currentColor, 0.045);
+    border: 1px solid alpha(currentColor, 0.10);
+}
+.refit-status-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 99px;
+}
+.refit-status-dot-ok {
+    background-color: @success_color;
+}
+.refit-status-dot-warn {
+    background-color: @warning_color;
+}
+.refit-status-dot-err {
+    background-color: @error_color;
+}
+.refit-mini-bar trough {
+    min-height: 5px;
+    border-radius: 99px;
+    background-color: alpha(currentColor, 0.10);
+}
+.refit-mini-bar progress {
+    min-height: 5px;
+    border-radius: 99px;
+    background-color: @accent_bg_color;
+}
+.refit-mini-bar-warn progress {
+    background-color: @warning_bg_color;
+}
+.refit-mini-bar-err progress {
+    background-color: @error_bg_color;
+}
+.refit-sidebar-link-btn {
+    padding: 4px 6px;
+    border-radius: 8px;
+    font-weight: 500;
+}
+.refit-sidebar-link-btn:hover {
+    background-color: alpha(currentColor, 0.06);
+}
+.refit-lock-note {
+    border-radius: 10px;
+    padding: 8px 10px;
+    background-color: alpha(@warning_bg_color, 0.12);
+    border: 1px solid alpha(@warning_bg_color, 0.25);
 }
 .refit-overview-card {
     border-radius: 14px;
@@ -149,6 +200,20 @@ impl Category {
         }
     }
 
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::All => "Bekleyen tüm güncellemeler ve canlı sistem özeti",
+            Self::Hardware => "Donanım yazılımları (firmware), bağlı cihaz telemetrisi ve sürücü kontrolleri",
+            Self::System => "İşletim sistemi çekirdeği ve temel sistem paketleri",
+            Self::Applications => "Flatpak, Snap ve masaüstü uygulamaları",
+            Self::Developer => "Cargo, Bun, npm, uv, Rustup gibi geliştirici araçları",
+            Self::ThemesAndAssets => "İkon paketleri, özel boyutlu imleçler, GTK temaları ve yazı tipleri",
+            Self::Harmony => "Ekran yenileme hızı, GPU, imleç ve sistem ayarlarının uyumluluk denetimi",
+            Self::ProvidersCatalog => "Bu sistemde kurulu ve desteklenen paket kaynaklarını açıp kapatın",
+            Self::History => "Otomatik güncelleme yedekleri, geri dönüş noktaları ve işlem kayıtları",
+        }
+    }
+
     fn matches(self, item: &UpdateItem) -> bool {
         match self {
             Self::All => true,
@@ -188,6 +253,18 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn build_refit_logo(size: i32) -> gtk::Image {
+    let bytes = glib::Bytes::from_static(REFIT_LOGO_SVG);
+    if let Ok(tex) = gdk::Texture::from_bytes(&bytes) {
+        let img = gtk::Image::from_paintable(Some(&tex));
+        img.set_pixel_size(size);
+        return img;
+    }
+    let img = gtk::Image::from_icon_name(APP_ID);
+    img.set_pixel_size(size);
+    img
+}
+
 fn build_icon(icon_name: &str, size: i32) -> gtk::Image {
     let img = if icon_name.starts_with('/') && std::path::Path::new(icon_name).is_file() {
         let gicon = gio::FileIcon::new(&gio::File::for_path(icon_name));
@@ -197,6 +274,81 @@ fn build_icon(icon_name: &str, size: i32) -> gtk::Image {
     };
     img.set_pixel_size(size);
     img
+}
+
+fn provider_label_tr(provider: &str) -> String {
+    match provider {
+        "pacman" => "Pacman (Sistem Deposu)".into(),
+        "paru" => "Paru (AUR)".into(),
+        "yay" => "Yay (AUR)".into(),
+        "pikaur" => "Pikaur (AUR)".into(),
+        "apt" => "APT (Sistem Deposu)".into(),
+        "dnf5" | "dnf" => "DNF (Sistem Deposu)".into(),
+        "zypper" => "Zypper (Sistem Deposu)".into(),
+        "flatpak" | "flatpak-unused" => "Flatpak Uygulama Mağazası".into(),
+        "snap" => "Snap Uygulama Mağazası".into(),
+        "fwupd" => "LVFS Donanım Yazılımı (fwupd)".into(),
+        "desktop-themes" => "Görünüm, İkon ve İmleç Motoru".into(),
+        "hatter" => "Hatter İkon Motoru".into(),
+        "cargo" => "Cargo (Rust Araçları)".into(),
+        "bun" => "Bun (JS/TS Araçları)".into(),
+        "npm" | "pnpm" | "yarn" => format!("{} (Node.js Araçları)", provider),
+        "uv" | "pipx" => format!("{} (Python Araçları)", provider),
+        "rustup" => "Rustup (Rust Derleyici)".into(),
+        other => other.to_string(),
+    }
+}
+
+fn category_label_tr(category: &str, provider: &str) -> &'static str {
+    if provider == "desktop-themes" || provider == "hatter" {
+        return "Görünüm Paketi";
+    }
+    match category {
+        "firmware" => "Donanım Yazılımı",
+        "system" => "Sistem Paketi",
+        "application" => "Masaüstü Uygulaması",
+        "developer" => "Geliştirici Aracı",
+        _ => "Paket",
+    }
+}
+
+fn format_epoch_tr(epoch: u64) -> String {
+    if epoch == 0 {
+        return "—".into();
+    }
+    if let Ok(dt) = glib::DateTime::from_unix_local(epoch as i64) {
+        if let Ok(s) = dt.format("%d.%m.%Y %H:%M") {
+            return s.to_string();
+        }
+    }
+    epoch.to_string()
+}
+
+fn run_mode_label_tr(mode: &str) -> &'static str {
+    match mode {
+        "silent" => "Arka Plan",
+        "gui" => "Uygulama",
+        "tui" => "Terminal",
+        "rollback" => "Geri Dönüş",
+        _ => "İşlem",
+    }
+}
+
+fn run_status_tr(status: &str) -> (&'static str, &'static str) {
+    match status {
+        "success" => ("Başarılı", "refit-pill-patch"),
+        "partial" => ("Kısmi Uyarı", "refit-pill-hw"),
+        "failed" | "error" => ("Hata", "refit-pill-major"),
+        _ => ("Tamamlandı", "refit-pill-muted"),
+    }
+}
+
+fn clean_ui_text(text: &str) -> String {
+    if text.contains('`') {
+        text.replace('`', "")
+    } else {
+        text.to_string()
+    }
 }
 
 fn hardware_cat_icon(cat: &str) -> &'static str {
@@ -244,9 +396,9 @@ fn make_pill(text: &str, cls: &str) -> gtk::Label {
 fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
     let r = adw::ActionRow::new();
     r.set_use_markup(false);
-    r.set_title(title);
+    r.set_title(&clean_ui_text(title));
     if !subtitle.is_empty() {
-        r.set_subtitle(subtitle);
+        r.set_subtitle(&clean_ui_text(subtitle));
     }
     r
 }
@@ -254,9 +406,9 @@ fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
 fn plain_switch(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
     let r = adw::SwitchRow::new();
     r.set_use_markup(false);
-    r.set_title(title);
+    r.set_title(&clean_ui_text(title));
     if !subtitle.is_empty() {
-        r.set_subtitle(subtitle);
+        r.set_subtitle(&clean_ui_text(subtitle));
     }
     r.set_active(active);
     r
@@ -265,9 +417,9 @@ fn plain_switch(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
 fn plain_expander(title: &str, subtitle: &str) -> adw::ExpanderRow {
     let r = adw::ExpanderRow::new();
     r.set_use_markup(false);
-    r.set_title(title);
+    r.set_title(&clean_ui_text(title));
     if !subtitle.is_empty() {
-        r.set_subtitle(subtitle);
+        r.set_subtitle(&clean_ui_text(subtitle));
     }
     r
 }
@@ -527,7 +679,9 @@ fn mock_snapshot(settings: &RefitSettings) -> UpdateSnapshot {
         preflight: PreflightReport {
             ok: true,
             root_free_bytes: 148 * 1024 * 1024 * 1024,
+            root_total_bytes: 512 * 1024 * 1024 * 1024,
             boot_free_bytes: Some(1536 * 1024 * 1024),
+            boot_total_bytes: Some(2048 * 1024 * 1024),
             low_battery_warning: false,
             active_locks: Vec::new(),
             snapshot_tool: Some("snapper".into()),
@@ -896,8 +1050,9 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Refit")
-        .default_width(1220)
-        .default_height(780)
+        .icon_name(APP_ID)
+        .default_width(1260)
+        .default_height(800)
         .width_request(360)
         .height_request(480)
         .build();
@@ -966,17 +1121,38 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
 
     // --- Main NavigationSplitView ---
     let nav_split = adw::NavigationSplitView::new();
-    nav_split.set_min_sidebar_width(262.0);
-    nav_split.set_max_sidebar_width(316.0);
+    nav_split.set_min_sidebar_width(296.0);
+    nav_split.set_max_sidebar_width(344.0);
 
     // Sidebar
     let sidebar_toolbar = adw::ToolbarView::new();
+    let brand_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    brand_box.set_valign(gtk::Align::Center);
+    brand_box.append(&build_refit_logo(26));
+    let brand_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    brand_text.set_valign(gtk::Align::Center);
+    brand_text.append(
+        &gtk::Label::builder()
+            .label("Refit")
+            .halign(gtk::Align::Start)
+            .css_classes(["heading"])
+            .build(),
+    );
+    brand_text.append(
+        &gtk::Label::builder()
+            .label("Sistem Güncelleyici")
+            .halign(gtk::Align::Start)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    brand_box.append(&brand_text);
+
     let sidebar_header = adw::HeaderBar::builder()
-        .title_widget(&adw::WindowTitle::new("Refit", "Evrensel Güncelleyici"))
+        .title_widget(&brand_box)
         .build();
     let refresh_btn = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Tüm Ekosistemleri, Temaları ve Donanımı Denetle (Ctrl+R)")
+        .tooltip_text("Tüm paket kaynaklarını, temaları, donanımı ve sistem uyumunu yeniden tara (Ctrl+R)")
         .build();
     sidebar_header.pack_end(&refresh_btn);
     sidebar_toolbar.add_top_bar(&sidebar_header);
@@ -988,7 +1164,8 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
     sidebar_box.set_margin_end(10);
 
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Ara… (Ctrl+F)")
+        .placeholder_text("Paket veya ayar ara…")
+        .tooltip_text("Paket, donanım, tema veya ayar ara (Ctrl+F)")
         .hexpand(true)
         .build();
     sidebar_box.append(&search_entry);
@@ -1005,6 +1182,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         row_box.set_margin_bottom(5);
         row_box.set_margin_start(6);
         row_box.set_margin_end(6);
+        row_box.set_tooltip_text(Some(cat.tooltip()));
         row_box.append(&gtk::Image::from_icon_name(cat.icon()));
         let lbl = gtk::Label::builder()
             .label(cat.title())
@@ -1014,14 +1192,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             .build();
         let badge = gtk::Label::builder()
             .label("0")
-            .css_classes([
-                if matches!(cat, Category::Hardware | Category::Harmony) {
-                    "refit-pill-hw"
-                } else {
-                    "refit-pill-muted"
-                },
-                "refit-pill",
-            ])
+            .css_classes(["refit-pill", "refit-pill-muted"])
             .build();
         row_box.append(&lbl);
         row_box.append(&badge);
@@ -1038,13 +1209,148 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         .build();
     sidebar_box.append(&sidebar_scroll);
 
-    let preflight_footer = gtk::Label::builder()
-        .label("Ön-kontrol hazır")
+    // Structured Sidebar System Health Card (replaces cramped 2-line raw footer text)
+    let status_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    status_card.add_css_class("refit-sidebar-card");
+
+    let status_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+    let status_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    status_dot.set_valign(gtk::Align::Center);
+    status_dot.set_css_classes(&["refit-status-dot", "refit-status-dot-ok"]);
+    let status_title_lbl = gtk::Label::builder()
+        .label("Sistem Hazır")
         .halign(gtk::Align::Start)
-        .wrap(true)
+        .hexpand(true)
+        .css_classes(["caption", "heading"])
+        .build();
+    let status_scan_lbl = gtk::Label::builder()
+        .label("—")
+        .halign(gtk::Align::End)
+        .css_classes(["dim-label", "caption", "numeric"])
+        .build();
+    status_hdr.append(&status_dot);
+    status_hdr.append(&status_title_lbl);
+    status_hdr.append(&status_scan_lbl);
+    status_card.append(&status_hdr);
+
+    // Disk section (Root / + visual usage bar + optional /boot)
+    let disk_col = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let disk_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let disk_ic = gtk::Image::from_icon_name("drive-harddisk-solidstate-symbolic");
+    disk_ic.set_pixel_size(14);
+    disk_ic.add_css_class("dim-label");
+    let disk_key = gtk::Label::builder()
+        .label("Kök Disk (/)")
+        .halign(gtk::Align::Start)
+        .hexpand(true)
         .css_classes(["dim-label", "caption"])
         .build();
-    sidebar_box.append(&preflight_footer);
+    let disk_val_lbl = gtk::Label::builder()
+        .label("—")
+        .halign(gtk::Align::End)
+        .css_classes(["caption", "heading", "numeric"])
+        .build();
+    disk_row.append(&disk_ic);
+    disk_row.append(&disk_key);
+    disk_row.append(&disk_val_lbl);
+    let disk_bar = gtk::ProgressBar::builder()
+        .fraction(0.0)
+        .hexpand(true)
+        .css_classes(["refit-mini-bar"])
+        .build();
+    let boot_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let boot_key = gtk::Label::builder()
+        .label("Önyükleme (/boot)")
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    let boot_val_lbl = gtk::Label::builder()
+        .label("—")
+        .halign(gtk::Align::End)
+        .css_classes(["dim-label", "caption", "numeric"])
+        .build();
+    boot_row.append(&boot_key);
+    boot_row.append(&boot_val_lbl);
+    disk_col.append(&disk_row);
+    disk_col.append(&disk_bar);
+    disk_col.append(&boot_row);
+    status_card.append(&disk_col);
+
+    status_card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+    // Backup / Snapshot & Active Sources interactive rows
+    let meta_col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+
+    let snap_btn = gtk::Button::builder()
+        .css_classes(["flat", "refit-sidebar-link-btn"])
+        .tooltip_text("Güncelleme öncesi otomatik yedek ve geri dönüş noktalarını aç")
+        .build();
+    let snap_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let snap_ic = gtk::Image::from_icon_name("document-revert-symbolic");
+    snap_ic.set_pixel_size(14);
+    snap_ic.add_css_class("dim-label");
+    let snap_key = gtk::Label::builder()
+        .label("Sistem Yedeği")
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    let snap_val_lbl = gtk::Label::builder()
+        .label("—")
+        .halign(gtk::Align::End)
+        .css_classes(["caption", "heading"])
+        .build();
+    snap_row.append(&snap_ic);
+    snap_row.append(&snap_key);
+    snap_row.append(&snap_val_lbl);
+    snap_btn.set_child(Some(&snap_row));
+    {
+        let sb_c = sidebar_list.clone();
+        snap_btn.connect_clicked(move |_| {
+            if let Some(r) = sb_c.row_at_index(8) {
+                sb_c.select_row(Some(&r));
+            }
+        });
+    }
+
+    let prov_btn = gtk::Button::builder()
+        .css_classes(["flat", "refit-sidebar-link-btn"])
+        .tooltip_text("Bu sistemde kurulu paket yöneticilerini ve kaynakları yönet")
+        .build();
+    let prov_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let prov_ic = gtk::Image::from_icon_name("view-grid-symbolic");
+    prov_ic.set_pixel_size(14);
+    prov_ic.add_css_class("dim-label");
+    let prov_key = gtk::Label::builder()
+        .label("Paket Kaynağı")
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    let prov_val_lbl = gtk::Label::builder()
+        .label("—")
+        .halign(gtk::Align::End)
+        .css_classes(["caption", "heading", "numeric"])
+        .build();
+    prov_row.append(&prov_ic);
+    prov_row.append(&prov_key);
+    prov_row.append(&prov_val_lbl);
+    prov_btn.set_child(Some(&prov_row));
+    {
+        let sb_c = sidebar_list.clone();
+        prov_btn.connect_clicked(move |_| {
+            if let Some(r) = sb_c.row_at_index(7) {
+                sb_c.select_row(Some(&r));
+            }
+        });
+    }
+
+    meta_col.append(&snap_btn);
+    meta_col.append(&prov_btn);
+    status_card.append(&meta_col);
+
+    sidebar_box.append(&status_card);
     sidebar_toolbar.set_content(Some(&sidebar_box));
 
     let sidebar_page = adw::NavigationPage::builder()
@@ -1424,8 +1730,13 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             );
             tcol.append(
                 &gtk::Label::builder()
-                    .label(format!("{} · {}", item.provider, item.category))
+                    .label(format!(
+                        "{} · {}",
+                        provider_label_tr(&item.provider),
+                        category_label_tr(&item.category, &item.provider)
+                    ))
                     .halign(gtk::Align::Start)
+                    .wrap(true)
                     .css_classes(["dim-label", "caption"])
                     .build(),
             );
@@ -1435,11 +1746,29 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             if !item.summary.is_empty() {
                 hero.append(
                     &gtk::Label::builder()
-                        .label(&item.summary)
+                        .label(clean_ui_text(&item.summary))
                         .halign(gtk::Align::Start)
                         .wrap(true)
                         .build(),
                 );
+            }
+
+            if !item.selectable {
+                let lock_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                lock_box.add_css_class("refit-lock-note");
+                let lic = gtk::Image::from_icon_name("changes-prevent-symbolic");
+                lic.set_pixel_size(16);
+                lic.set_valign(gtk::Align::Start);
+                lock_box.append(&lic);
+                lock_box.append(
+                    &gtk::Label::builder()
+                        .label("Güvenlik kilidi: Sistem paketleri yarım güncellenirse bilgisayar açılmayabilir. Bu paket diğer sistem paketleriyle birlikte toplu güncellenir.")
+                        .halign(gtk::Align::Start)
+                        .wrap(true)
+                        .css_classes(["caption"])
+                        .build(),
+                );
+                hero.append(&lock_box);
             }
 
             // Action Buttons inside Detail Hero (FlowBox wraps gracefully at any panel width!)
@@ -1456,6 +1785,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                     .label("Bunu Güncelle")
                     .hexpand(true)
                     .css_classes(["suggested-action", "pill"])
+                    .tooltip_text("Diğer paketlere dokunmadan yalnızca bu bileşeni güncelle")
                     .sensitive(!state.borrow().applying && !item.held)
                     .build();
                 let item_clone = item.clone();
@@ -1468,10 +1798,10 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
 
             let is_pinned = state.borrow().settings.pinned_package_ids.contains(&item.id);
             let pin_btn = gtk::Button::builder()
-                .label(if is_pinned { "Sabitlemeyi Kaldır" } else { "Sabitle / Atla" })
+                .label(if is_pinned { "Atlamayı Kaldır" } else { "Güncellemede Atla" })
                 .hexpand(true)
                 .css_classes(["pill"])
-                .tooltip_text("Bu paketi güncellemelerde geçici olarak atla (settings.json içinde saklanır)")
+                .tooltip_text("Bu paketi şimdilik sabitler ve toplu güncellemelerde atlar; istediğin zaman geri açabilirsin")
                 .build();
             {
                 let id_p = item.id.clone();
@@ -1532,31 +1862,28 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                             source_repo_url,
                             ..
                         } => {
-                            grp.add(&detail_kv_row("Hedef Klasör", &target_dir));
-                            grp.add(&detail_kv_row("Yukarı Akış Deposu", &source_repo_url));
-                            grp.add(&detail_kv_row("Arşiv Adresi", &download_url));
+                            grp.add(&detail_kv_row("Kurulum Klasörü", &target_dir));
+                            grp.add(&detail_kv_row("Kaynak Deposu", &source_repo_url));
+                            grp.add(&detail_kv_row("İndirme Adresi", &download_url));
                             if target_dir.contains("-14") {
                                 grp.add(&detail_kv_row(
-                                    "Xcursor Piksel Sentezi",
-                                    "14×14 px özel imleç kareleri ve animasyon gecikmeleri kayıpsız sentezlenir",
+                                    "Özel İmleç Boyutu",
+                                    "14×14 px özel imleç kareleri ve animasyon gecikmeleri güncellemede otomatik korunur",
                                 ));
                             }
                         }
                         ThemeUpdateOp::HatterManaged { target_commit } => {
-                            grp.add(&detail_kv_row("Hatter Hedef Commit", &target_commit));
-                            grp.add(&detail_kv_row("Güncelleme Motoru", "hatter-update (20 varyant atomik sembolik bağ)"));
+                            grp.add(&detail_kv_row("Hedef Sürüm (Commit)", &target_commit));
+                            grp.add(&detail_kv_row("Güncelleme Motoru", "Hatter Atomik Motoru (20 varyant birlikte güncellenir)"));
                         }
                         ThemeUpdateOp::GitPull { repo_dir } => {
-                            grp.add(&detail_kv_row("Git Depo Konumu", &repo_dir));
+                            grp.add(&detail_kv_row("Yerel Git Klasörü", &repo_dir));
                         }
                     }
                 }
             } else {
-                grp.add(&detail_kv_row("Ham Paket Kimliği", &item.raw_name));
-                grp.add(&detail_kv_row(
-                    "Logo ve Ad Kaynağı",
-                    &format!("{} · {}", item.name_source, item.icon_name),
-                ));
+                grp.add(&detail_kv_row("Teknik Paket Adı", &item.raw_name));
+                grp.add(&detail_kv_row("Kaynak Sağlayıcı", &provider_label_tr(&item.provider)));
             }
             grp.add(&detail_kv_row(
                 "Yeniden Başlatma",
@@ -1582,7 +1909,15 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         let content_title = content_title.clone();
         let summary_lbl = summary_lbl.clone();
         let banner = banner.clone();
-        let preflight_footer = preflight_footer.clone();
+        let status_dot = status_dot.clone();
+        let status_title_lbl = status_title_lbl.clone();
+        let status_scan_lbl = status_scan_lbl.clone();
+        let disk_val_lbl = disk_val_lbl.clone();
+        let disk_bar = disk_bar.clone();
+        let boot_row = boot_row.clone();
+        let boot_val_lbl = boot_val_lbl.clone();
+        let snap_val_lbl = snap_val_lbl.clone();
+        let prov_val_lbl = prov_val_lbl.clone();
         let render_detail = Rc::clone(&render_detail);
         let update_btn = update_btn.clone();
         let add_asset_btn = add_asset_btn.clone();
@@ -1613,32 +1948,105 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             };
 
             for (cat, badge) in &cat_badges {
-                let count = match *cat {
+                let (label_opt, pill_cls, tip): (Option<String>, &str, String) = match *cat {
                     Category::Hardware => {
                         let upd_hw = snap.items.iter().filter(|i| cat.matches(i)).count();
-                        upd_hw + snap.hardware_audit.driver_diagnostics.len() + snap.hardware_audit.devices.len()
+                        let drv_warn = snap.hardware_audit.driver_diagnostics.len();
+                        let dev_cnt = snap.hardware_audit.devices.len();
+                        if upd_hw + drv_warn > 0 {
+                            (
+                                Some((upd_hw + drv_warn).to_string()),
+                                "refit-pill-hw",
+                                format!(
+                                    "{upd_hw} donanım/çekirdek güncellemesi · {drv_warn} sürücü uyarısı · {dev_cnt} bağlı cihaz"
+                                ),
+                            )
+                        } else if dev_cnt > 0 {
+                            (
+                                Some(dev_cnt.to_string()),
+                                "refit-pill-muted",
+                                format!("{dev_cnt} bağlı donanım incelendi · sorun veya güncelleme yok"),
+                            )
+                        } else {
+                            (None, "refit-pill-muted", cat.tooltip().to_string())
+                        }
                     }
                     Category::ThemesAndAssets => {
                         let theme_upds = snap.items.iter().filter(|i| i.provider == "desktop-themes").count();
+                        let total_packs = snap.active_themes.len() + st.assets.len();
                         if theme_upds > 0 {
-                            theme_upds
+                            (
+                                Some(theme_upds.to_string()),
+                                "refit-pill-minor",
+                                format!("{theme_upds} görünüm güncellemesi hazır · toplam {total_packs} paket izleniyor"),
+                            )
+                        } else if total_packs > 0 {
+                            (
+                                Some(total_packs.to_string()),
+                                "refit-pill-muted",
+                                format!("{total_packs} kurulu ikon, imleç, tema ve font izleniyor · hepsi güncel"),
+                            )
                         } else {
-                            snap.active_themes.len() + st.assets.len()
+                            (None, "refit-pill-muted", cat.tooltip().to_string())
                         }
                     }
                     Category::Harmony => {
-                        if snap.harmony_report.drift_count > 0 {
-                            snap.harmony_report.drift_count
+                        let hr = &snap.harmony_report;
+                        if hr.drift_count > 0 {
+                            (
+                                Some(hr.drift_count.to_string()),
+                                "refit-pill-major",
+                                format!("{} sistem uyumsuzluğu bulundu · {} kontrol doğrulandı", hr.drift_count, hr.ok_count),
+                            )
+                        } else if hr.advisory_count > 0 {
+                            (
+                                Some(hr.advisory_count.to_string()),
+                                "refit-pill-hw",
+                                format!("{} iyileştirme önerisi · {} kontrol doğrulandı", hr.advisory_count, hr.ok_count),
+                            )
+                        } else if hr.ok_count > 0 {
+                            (
+                                Some("✓".to_string()),
+                                "refit-pill-patch",
+                                format!("Tüm {} sistem uyumu kontrolü doğrulandı", hr.ok_count),
+                            )
                         } else {
-                            snap.harmony_report.checks.len()
+                            (None, "refit-pill-muted", cat.tooltip().to_string())
                         }
                     }
-                    Category::ProvidersCatalog => snap.provider_catalog.iter().filter(|p| p.detected).count(),
-                    Category::History => checkpoints.len() + runs.len(),
-                    _ => snap.items.iter().filter(|i| cat.matches(i)).count(),
+                    Category::ProvidersCatalog => {
+                        let det = snap.provider_catalog.iter().filter(|p| p.detected).count();
+                        (
+                            (det > 0).then(|| det.to_string()),
+                            "refit-pill-muted",
+                            format!("Bu sistemde {det} paket yöneticisi kurulu (toplam {} desteklenir)", snap.provider_catalog.len()),
+                        )
+                    }
+                    Category::History => {
+                        let total_hist = checkpoints.len() + runs.len();
+                        (
+                            (total_hist > 0).then(|| total_hist.to_string()),
+                            "refit-pill-muted",
+                            format!("{} geri dönüş yedeği · {} işlem kaydı", checkpoints.len(), runs.len()),
+                        )
+                    }
+                    _ => {
+                        let cnt = snap.items.iter().filter(|i| cat.matches(i)).count();
+                        (
+                            (cnt > 0).then(|| cnt.to_string()),
+                            "refit-pill-minor",
+                            format!("{cnt} bekleyen güncelleme"),
+                        )
+                    }
                 };
-                badge.set_label(&count.to_string());
-                badge.set_visible(count > 0);
+                if let Some(txt) = label_opt {
+                    badge.set_label(&txt);
+                    badge.set_css_classes(&["refit-pill", pill_cls]);
+                    badge.set_tooltip_text(Some(&tip));
+                    badge.set_visible(true);
+                } else {
+                    badge.set_visible(false);
+                }
             }
 
             add_asset_btn.set_visible(st.category == Category::ThemesAndAssets);
@@ -1653,19 +2061,88 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 banner.set_revealed(false);
             }
 
-            let snap_txt = snap
-                .preflight
-                .snapshot_tool
-                .as_deref()
-                .map(|t| format!(" · Snapshot: {t}"))
-                .unwrap_or_default();
-            preflight_footer.set_label(&format!(
-                "Disk /: {} boş{} · {}/{} ekosistem kurulu",
-                format_bytes(snap.preflight.root_free_bytes),
-                snap_txt,
-                snap.provider_catalog.iter().filter(|p| p.detected).count(),
-                snap.provider_catalog.len()
-            ));
+            // Update Structured Sidebar System Status Card
+            let det_prov_cnt = snap.provider_catalog.iter().filter(|p| p.detected).count();
+            let en_prov_cnt = snap.provider_catalog.iter().filter(|p| p.detected && p.enabled).count();
+            let total_prov_cnt = snap.provider_catalog.len();
+
+            if !snap.preflight.ok {
+                status_dot.set_css_classes(&["refit-status-dot", "refit-status-dot-err"]);
+                status_title_lbl.set_label("Ön Kontrol Engeli");
+                status_title_lbl.set_tooltip_text(snap.preflight.warnings.first().map(|s| s.as_str()));
+            } else if snap.reboot_required || !snap.preflight.warnings.is_empty() || snap.harmony_report.drift_count > 0 {
+                status_dot.set_css_classes(&["refit-status-dot", "refit-status-dot-warn"]);
+                status_title_lbl.set_label(if snap.reboot_required {
+                    "Yeniden Başlatma Gerekli"
+                } else {
+                    "Dikkat Gerekli"
+                });
+                status_title_lbl.set_tooltip_text(Some("Bekleyen yeniden başlatma, uyarı veya sistem uyumsuzluğu var"));
+            } else {
+                status_dot.set_css_classes(&["refit-status-dot", "refit-status-dot-ok"]);
+                status_title_lbl.set_label("Sistem Hazır");
+                status_title_lbl.set_tooltip_text(Some("Disk alanı, kilitler ve güvenlik ön kontrolleri temiz"));
+            }
+
+            if snap.scan_duration_ms > 0 {
+                status_scan_lbl.set_label(&format!("{} ms", snap.scan_duration_ms));
+                status_scan_lbl.set_tooltip_text(Some("Son sistem taramasının süresi"));
+            } else {
+                status_scan_lbl.set_label("");
+            }
+
+            let root_free = snap.preflight.root_free_bytes;
+            let root_total = snap.preflight.root_total_bytes;
+            disk_val_lbl.set_label(&format!("{} boş", format_bytes(root_free)));
+            if root_total > 0 && root_free <= root_total {
+                let used = root_total.saturating_sub(root_free);
+                let used_frac = (used as f64 / root_total as f64).clamp(0.02, 1.0);
+                disk_bar.set_fraction(used_frac);
+                disk_bar.set_visible(true);
+                let pct = (used_frac * 100.0).round() as u32;
+                if used_frac >= 0.92 {
+                    disk_bar.set_css_classes(&["refit-mini-bar", "refit-mini-bar-err"]);
+                } else if used_frac >= 0.80 {
+                    disk_bar.set_css_classes(&["refit-mini-bar", "refit-mini-bar-warn"]);
+                } else {
+                    disk_bar.set_css_classes(&["refit-mini-bar"]);
+                }
+                let tip = format!(
+                    "Kök disk (/): {} boş · {} toplam (%{pct} dolu)",
+                    format_bytes(root_free),
+                    format_bytes(root_total)
+                );
+                disk_bar.set_tooltip_text(Some(&tip));
+                disk_val_lbl.set_tooltip_text(Some(&tip));
+            } else {
+                disk_bar.set_visible(false);
+                disk_val_lbl.set_tooltip_text(Some("Kök disk (/) kullanılabilir boş alan"));
+            }
+
+            if let Some(bf) = snap.preflight.boot_free_bytes {
+                boot_row.set_visible(true);
+                boot_val_lbl.set_label(&format!("{} boş", format_bytes(bf)));
+                boot_row.set_tooltip_text(Some("Çekirdek ve initramfs dosyalarının tutulduğu önyükleme alanı"));
+            } else {
+                boot_row.set_visible(false);
+            }
+
+            if let Some(ref tool) = snap.preflight.snapshot_tool {
+                let pretty = match tool.as_str() {
+                    "snapper" => "Snapper hazır",
+                    "timeshift" => "Timeshift hazır",
+                    "btrfs-assistant" => "Btrfs hazır",
+                    other => other,
+                };
+                snap_val_lbl.set_label(pretty);
+            } else {
+                snap_val_lbl.set_label("Uygulama yedeği");
+            }
+
+            prov_val_lbl.set_label(&format!("{en_prov_cnt}/{det_prov_cnt} etkin"));
+            prov_val_lbl.set_tooltip_text(Some(&format!(
+                "Bu sistemde {det_prov_cnt} paket yöneticisi kurulu, {en_prov_cnt} tanesi etkin (Refit toplam {total_prov_cnt} ekosistem destekler)"
+            )));
 
             clear_box(&rich_box);
             clear_box(&overview_strip_box);
@@ -1897,7 +2374,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                     st.assets.len()
                 ));
                 summary_lbl.set_label(
-                    "Aktif seçili ve yerel kurulu tüm ikon, özel boyutlu Xcursor (`14px` vb.), tema ve fontlar denetlenir",
+                    "Seçili ve kurulu tüm ikon, özel boyutlu imleç (14px vb.), tema ve yazı tipleri denetlenir",
                 );
                 update_btn.set_sensitive(!st.applying && !theme_upd_items.is_empty());
 
@@ -2426,13 +2903,14 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 detail_outer.set_visible(false);
                 let det_cnt = snap.provider_catalog.iter().filter(|p| p.detected).count();
                 let en_cnt = snap.provider_catalog.iter().filter(|p| p.detected && p.enabled).count();
+                let missing_cnt = snap.provider_catalog.len().saturating_sub(det_cnt);
                 content_title.set_subtitle(&format!(
-                    "{} desteklenen paket yöneticisi · {} sistemde kurulu · {} etkin",
-                    snap.provider_catalog.len(),
+                    "{} bu sistemde kurulu ({} etkin) · toplam {} ekosistem desteklenir",
                     det_cnt,
-                    en_cnt
+                    en_cnt,
+                    snap.provider_catalog.len()
                 ));
-                summary_lbl.set_label("42 paket yöneticisi ikili, yapılandırma ve önbellek yollarıyla otomatik algılanır");
+                summary_lbl.set_label("Yalnızca bilgisayarınızda kurulu kaynaklar taranır; her birini ayrı ayrı açıp kapatabilirsiniz");
                 update_btn.set_sensitive(false);
 
                 let groups = [
@@ -2445,68 +2923,116 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                     ProviderKind::DesktopAppearance,
                 ];
 
-                for gkind in groups {
-                    let grp_items: Vec<_> = snap
-                        .provider_catalog
-                        .iter()
-                        .filter(|p| p.kind == gkind)
-                        .filter(|p| {
-                            q.is_empty()
-                                || p.name.to_lowercase().contains(&q)
-                                || p.id.to_lowercase().contains(&q)
-                                || p.description.to_lowercase().contains(&q)
-                        })
-                        .collect();
-                    if grp_items.is_empty() {
-                        continue;
-                    }
-                    let grp = adw::PreferencesGroup::builder()
-                        .title(gkind.label_tr())
-                        .build();
-
-                    for p in grp_items {
-                        let loc_txt = p.location.as_deref().unwrap_or("Sistemde kurulu değil");
-                        let exp = plain_expander(&p.name, &format!("{} · {}", p.description, loc_txt));
-                        exp.add_suffix(&make_pill(
-                            if p.detected { "Kurulu" } else { "Yok" },
-                            if p.detected { "refit-pill-patch" } else { "refit-pill-muted" },
-                        ));
-
-                        let sw = gtk::Switch::builder()
-                            .active(p.enabled)
-                            .valign(gtk::Align::Center)
+                // 1. Installed / Detected providers first — cleanly grouped with active ON/OFF switches
+                let installed_matches = snap.provider_catalog.iter().any(|p| {
+                    p.detected
+                        && (q.is_empty()
+                            || p.name.to_lowercase().contains(&q)
+                            || p.id.to_lowercase().contains(&q)
+                            || p.description.to_lowercase().contains(&q))
+                });
+                if installed_matches {
+                    for gkind in groups {
+                        let grp_items: Vec<_> = snap
+                            .provider_catalog
+                            .iter()
+                            .filter(|p| p.detected && p.kind == gkind)
+                            .filter(|p| {
+                                q.is_empty()
+                                    || p.name.to_lowercase().contains(&q)
+                                    || p.id.to_lowercase().contains(&q)
+                                    || p.description.to_lowercase().contains(&q)
+                            })
+                            .collect();
+                        if grp_items.is_empty() {
+                            continue;
+                        }
+                        let grp = adw::PreferencesGroup::builder()
+                            .title(format!("Bu Sistemde Kurulu — {}", gkind.label_tr()))
                             .build();
-                        let pid = p.id.clone();
-                        let st_c = Rc::clone(&state);
-                        let tr_c = Rc::clone(&tr_slot_r);
-                        sw.connect_state_set(move |_, active| {
-                            {
-                                let mut s = st_c.borrow_mut();
-                                s.settings.set_provider_enabled(&pid, active);
-                                let _ = s.settings.save();
-                                s.snapshot.provider_catalog = probe_all_providers(&s.settings);
-                            }
-                            if let Some(ref tr) = *tr_c.borrow() {
-                                tr();
-                            }
-                            glib::Propagation::Proceed
-                        });
-                        exp.add_suffix(&sw);
 
-                        exp.add_row(&plain_row("Sağlayıcı Kimliği", &p.id));
-                        exp.add_row(&plain_row("İkili veya Soket Yolu", loc_txt));
-                        exp.add_row(&plain_row(
-                            "Yapılandırma Dosyası / Dizini",
-                            p.config_path.as_deref().unwrap_or("Varsayılan / Tespit edilmedi"),
-                        ));
-                        exp.add_row(&plain_row(
-                            "Önbellek / Veri Dizini",
-                            p.cache_path.as_deref().unwrap_or("Varsayılan / Tespit edilmedi"),
-                        ));
+                        for p in grp_items {
+                            let loc_txt = p.location.as_deref().unwrap_or("Otomatik algılandı");
+                            let exp = plain_expander(&p.name, &format!("{} · {}", p.description, loc_txt));
+                            exp.add_suffix(&make_pill(
+                                if p.enabled { "Etkin" } else { "Duraklatıldı" },
+                                if p.enabled { "refit-pill-patch" } else { "refit-pill-muted" },
+                            ));
 
-                        grp.add(&exp);
+                            let sw = gtk::Switch::builder()
+                                .active(p.enabled)
+                                .valign(gtk::Align::Center)
+                                .tooltip_text(if p.enabled {
+                                    "Bu kaynağın otomatik taramasını kapat"
+                                } else {
+                                    "Bu kaynağın otomatik taramasını aç"
+                                })
+                                .build();
+                            let pid = p.id.clone();
+                            let st_c = Rc::clone(&state);
+                            let tr_c = Rc::clone(&tr_slot_r);
+                            sw.connect_state_set(move |_, active| {
+                                {
+                                    let mut s = st_c.borrow_mut();
+                                    s.settings.set_provider_enabled(&pid, active);
+                                    let _ = s.settings.save();
+                                    s.snapshot.provider_catalog = probe_all_providers(&s.settings);
+                                }
+                                if let Some(ref tr) = *tr_c.borrow() {
+                                    tr();
+                                }
+                                glib::Propagation::Proceed
+                            });
+                            exp.add_suffix(&sw);
+
+                            exp.add_row(&plain_row("Kaynak Kimliği", &p.id));
+                            exp.add_row(&plain_row("Program veya Soket Yolu", loc_txt));
+                            exp.add_row(&plain_row(
+                                "Yapılandırma Konumu",
+                                p.config_path.as_deref().unwrap_or("Varsayılan"),
+                            ));
+                            exp.add_row(&plain_row(
+                                "Önbellek / Veri Dizini",
+                                p.cache_path.as_deref().unwrap_or("Varsayılan"),
+                            ));
+
+                            grp.add(&exp);
+                        }
+                        rich_box.append(&grp);
                     }
-                    rich_box.append(&grp);
+                }
+
+                // 2. Other supported (not installed on this machine) collapsed neatly at the bottom
+                let not_installed: Vec<_> = snap
+                    .provider_catalog
+                    .iter()
+                    .filter(|p| !p.detected)
+                    .filter(|p| {
+                        q.is_empty()
+                            || p.name.to_lowercase().contains(&q)
+                            || p.id.to_lowercase().contains(&q)
+                            || p.description.to_lowercase().contains(&q)
+                    })
+                    .collect();
+                if !not_installed.is_empty() {
+                    let other_grp = adw::PreferencesGroup::builder()
+                        .title("Diğer Desteklenen Ekosistemler")
+                        .description("Bu paket yöneticileri bilgisayarınızda kurulu değildir; ileride kurarsanız Refit onları otomatik tanır.")
+                        .build();
+                    let other_exp = plain_expander(
+                        &format!("Kurulu Olmayan {} Desteklenen Sistem", not_installed.len()),
+                        &format!("Toplam {} ekosistemden {} tanesi bu dağıtımda mevcut değil — görmek için açın", snap.provider_catalog.len(), missing_cnt),
+                    );
+                    if !q.is_empty() {
+                        other_exp.set_expanded(true);
+                    }
+                    for p in not_installed {
+                        let r = plain_row(&p.name, &format!("{} · {}", p.kind.label_tr(), p.description));
+                        r.add_suffix(&make_pill("Kurulu değil", "refit-pill-muted"));
+                        other_exp.add_row(&r);
+                    }
+                    other_grp.add(&other_exp);
+                    rich_box.append(&other_grp);
                 }
 
                 list_stack.set_visible_child_name("rich");
@@ -2553,9 +3079,9 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                             .join(", ");
                         let row = plain_row(
                             &format!(
-                                "Nokta #{} · {} ({} öğe){}",
-                                cp.checkpoint_id,
-                                cp.distro_id,
+                                "{} · {} ({} öğe){}",
+                                format_epoch_tr(cp.created_at_epoch),
+                                run_mode_label_tr(&cp.mode),
                                 cp.packages.len(),
                                 sys_tag
                             ),
@@ -2645,10 +3171,15 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                             .first()
                             .map(|d| format!(" · Tanı: {}", d.title))
                             .unwrap_or_default();
+                        let (st_lbl, st_cls) = run_status_tr(&run.status);
                         let row = plain_row(
-                            &format!("{} · {} ({})", run.run_id, run.mode, run.status),
                             &format!(
-                                "{} öğe · Log: {}{}{}",
+                                "{} · {} Güncellemesi",
+                                format_epoch_tr(run.started_at_epoch),
+                                run_mode_label_tr(&run.mode)
+                            ),
+                            &format!(
+                                "{} paket işlendi · Çıktı: {}{}{}",
                                 run.updated_count,
                                 format_bytes(run.log_bytes),
                                 heal_txt,
@@ -2656,6 +3187,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                             ),
                         );
                         row.set_activatable(true);
+                        row.add_suffix(&make_pill(st_lbl, st_cls));
 
                         let view_btn = gtk::Button::builder()
                             .icon_name("utilities-terminal-symbolic")
@@ -2733,32 +3265,40 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 let cards: [(&str, String, String, usize); 4] = [
                     (
                         "software-update-available-symbolic",
-                        format!("{} Bekleyen Güncelleme", snap.items.len()),
+                        if snap.items.is_empty() {
+                            "Sisteminiz Güncel".to_string()
+                        } else {
+                            format!("{} Bekleyen Güncelleme", snap.items.len())
+                        },
                         format!(
-                            "{}/{} ekosistem aktif · {} ms",
-                            snap.detected_providers.len(),
-                            snap.provider_catalog.len(),
+                            "{} kurulu kaynak tarandı ({} ms)",
+                            snap.detected_providers.len().max(det_prov_cnt),
                             snap.scan_duration_ms
                         ),
                         7, // Paket Yöneticileri index
                     ),
                     (
                         "emblem-default-symbolic",
-                        if snap.harmony_report.drift_count == 0 {
-                            format!("Sistem Uyumu: {} Doğrulandı", snap.harmony_report.ok_count)
+                        if snap.harmony_report.drift_count > 0 {
+                            format!("{} Sistem Uyumsuzluğu", snap.harmony_report.drift_count)
+                        } else if snap.harmony_report.advisory_count > 0 {
+                            format!(
+                                "Sistem Uyumu: {} Tamam · {} Öneri",
+                                snap.harmony_report.ok_count, snap.harmony_report.advisory_count
+                            )
                         } else {
-                            format!("{} Katman Uyumsuzluğu!", snap.harmony_report.drift_count)
+                            format!("Sistem Uyumu: {} Kontrol Tamam", snap.harmony_report.ok_count)
                         },
-                        format!("{}+ senaryo · 165Hz / KMS / ReBAR", snap.harmony_report.evaluated_scenarios),
+                        "Ekran yenileme hızı, GPU, imleç ve çekirdek uyumu".to_string(),
                         6, // Sistem Uyumu index
                     ),
                     (
                         "preferences-desktop-appearance-symbolic",
                         format!("{active_icon_name} · {active_cur_name}"),
                         if theme_upd_cnt > 0 {
-                            format!("{theme_upd_cnt} görünüm güncellemesi hazır!")
+                            format!("{theme_upd_cnt} görünüm güncellemesi hazır")
                         } else {
-                            format!("{} görünüm paketi izleniyor", snap.active_themes.len())
+                            format!("{} ikon, imleç ve tema paketi izleniyor", snap.active_themes.len())
                         },
                         5, // İkon, Tema ve Fontlar index
                     ),
@@ -2766,9 +3306,17 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                         "computer-symbolic",
                         format!("{} Bağlı Donanım", snap.hardware_audit.devices.len()),
                         format!(
-                            "{} geri dönüş noktası · {}",
-                            checkpoints.len(),
-                            snap.preflight.snapshot_tool.as_deref().unwrap_or("Checkpoint hazır")
+                            "{} · {} geri dönüş noktası",
+                            snap.preflight
+                                .snapshot_tool
+                                .as_deref()
+                                .map(|t| match t {
+                                    "snapper" => "Snapper yedeği hazır",
+                                    "timeshift" => "Timeshift yedeği hazır",
+                                    other => other,
+                                })
+                                .unwrap_or("Otomatik yedek hazır"),
+                            checkpoints.len()
                         ),
                         1, // Donanım ve Sürücüler index
                     ),
@@ -2827,17 +3375,27 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 .iter()
                 .filter(|i| !i.held && !st.unchecked_ids.contains(&i.id))
                 .count();
-            content_title.set_subtitle(&format!("{} öğe", filtered.len()));
+            content_title.set_subtitle(&if filtered.is_empty() {
+                "Bekleyen güncelleme yok".to_string()
+            } else {
+                format!("{} bekleyen güncelleme", filtered.len())
+            });
             let total_dl: u64 = filtered
                 .iter()
                 .filter(|i| !i.held && !st.unchecked_ids.contains(&i.id))
                 .map(|i| i.download_bytes)
                 .sum();
-            summary_lbl.set_label(&format!(
-                "{active_selected}/{} seçili · {}",
-                filtered.len(),
-                format_bytes(total_dl)
-            ));
+            if filtered.is_empty() {
+                summary_lbl.set_label("Bekleyen güncelleme yok · Sisteminiz güncel");
+            } else if total_dl > 0 {
+                summary_lbl.set_label(&format!(
+                    "{active_selected} / {} güncelleme seçili · {} indirme",
+                    filtered.len(),
+                    format_bytes(total_dl)
+                ));
+            } else {
+                summary_lbl.set_label(&format!("{active_selected} / {} güncelleme seçili", filtered.len()));
+            }
             update_btn.set_sensitive(!st.applying && active_selected > 0 && snap.preflight.ok);
 
             if filtered.is_empty() {
@@ -2900,14 +3458,16 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                             .iter()
                             .filter(|i| s.category.matches(i) && !i.held && !s.unchecked_ids.contains(&i.id))
                             .count();
-                        sum_c.set_label(&format!("{sel_now}/{total_filtered} seçili"));
+                        sum_c.set_label(&format!("{sel_now} / {total_filtered} güncelleme seçili"));
                         upd_c.set_sensitive(!s.applying && sel_now > 0 && pref_ok);
                     });
                     row.add_prefix(&chk);
                 } else {
                     let lock = gtk::Image::from_icon_name("changes-prevent-symbolic");
-                    lock.set_tooltip_text(Some("Partial-upgrade güvenliği için sistem grubuyla toplu güncellenir"));
-                    lock.set_opacity(0.45);
+                    lock.set_tooltip_text(Some(
+                        "Güvenlik kilidi: Sistem paketleri yarım güncellenirse bilgisayar açılmayabilir; tüm sistem paketleri birlikte güncellenir",
+                    ));
+                    lock.set_opacity(0.55);
                     row.add_prefix(&lock);
                 }
 
@@ -2917,23 +3477,43 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 suffix_box.set_valign(gtk::Align::Center);
 
                 if item.held {
-                    suffix_box.append(&make_pill("Sabitlendi", "refit-pill-muted"));
+                    let held_pill = make_pill("Atlanıyor", "refit-pill-muted");
+                    held_pill.set_tooltip_text(Some("Bu paket sabitlendiği için toplu güncellemede atlanır"));
+                    suffix_box.append(&held_pill);
                 } else {
-                    let (bump_lbl, bump_cls) = match item.version_bump {
-                        VersionBump::Major => ("Major", "refit-pill-major"),
-                        VersionBump::Minor => ("Minor", "refit-pill-minor"),
-                        VersionBump::Patch => ("Patch", "refit-pill-patch"),
-                        VersionBump::Rebuild => ("Rebuild", "refit-pill-muted"),
+                    let (bump_lbl, bump_cls, bump_tip) = match item.version_bump {
+                        VersionBump::Major => (
+                            "Büyük",
+                            "refit-pill-major",
+                            "Büyük sürüm yükseltmesi — yeni özellikler veya önemli değişiklikler içerebilir",
+                        ),
+                        VersionBump::Minor => (
+                            "Özellik",
+                            "refit-pill-minor",
+                            "Ara sürüm — yeni özellikler ve iyileştirmeler içerir",
+                        ),
+                        VersionBump::Patch => (
+                            "Düzeltme",
+                            "refit-pill-patch",
+                            "Hata düzeltmesi veya güvenlik yaması",
+                        ),
+                        VersionBump::Rebuild => (
+                            "Derleme",
+                            "refit-pill-muted",
+                            "Aynı sürümün yeni kütüphanelerle yeniden derlenmiş hali",
+                        ),
                         VersionBump::Unknown => {
                             if item.provider == "desktop-themes" {
-                                ("Tema", "refit-pill-minor")
+                                ("Görünüm", "refit-pill-minor", "İkon, imleç, tema veya yazı tipi güncellemesi")
                             } else {
-                                ("", "refit-pill-muted")
+                                ("", "refit-pill-muted", "")
                             }
                         }
                     };
                     if !bump_lbl.is_empty() {
-                        suffix_box.append(&make_pill(bump_lbl, bump_cls));
+                        let p = make_pill(bump_lbl, bump_cls);
+                        p.set_tooltip_text(Some(bump_tip));
+                        suffix_box.append(&p);
                     }
                 }
                 let ver_lbl = gtk::Label::builder()
@@ -3192,8 +3772,8 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
     }
 
     if let Some(out_dir) = capture_dir {
-        window.set_default_size(1280, 820);
-        detail_paned.set_position(560);
+        window.set_default_size(1320, 840);
+        detail_paned.set_position(580);
         let win_s = window.clone();
         let sb_s = sidebar_list.clone();
         let bs_s = bottom_sheet.clone();
