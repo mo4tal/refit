@@ -7,6 +7,33 @@ use crate::settings::RefitSettings;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderCapability {
+    #[default]
+    ScanAndUpdate,
+    CleanupOnly,
+    DetectOnly,
+}
+
+impl ProviderCapability {
+    pub fn label_tr(self) -> &'static str {
+        match self {
+            Self::ScanAndUpdate => "Tarama ve Güncelleme",
+            Self::CleanupOnly => "Temizlik ve Bakım",
+            Self::DetectOnly => "Yalnızca Algılama",
+        }
+    }
+}
+
+pub fn capability_for_provider(id: &str) -> ProviderCapability {
+    match id {
+        "flatpak-unused" => ProviderCapability::CleanupOnly,
+        "asdf" | "volta" | "conda" => ProviderCapability::DetectOnly,
+        _ => ProviderCapability::ScanAndUpdate,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -49,6 +76,8 @@ pub struct ProviderStatus {
     pub id: String,
     pub name: String,
     pub kind: ProviderKind,
+    #[serde(default)]
+    pub capability: ProviderCapability,
     pub detected: bool,
     pub enabled: bool,
     pub location: Option<String>,
@@ -309,6 +338,16 @@ pub const PROVIDER_CATALOG: &[CatalogDef] = &[
         cache_candidates: &["~/.cache/antigravity-updater"],
         description: "Google Antigravity 2.0 masaüstü uygulaması (dizin, .deb veya AppImage) ve agy CLI resmi güncelleme akışı",
     },
+    CatalogDef {
+        id: "gnome-extensions",
+        name: "GNOME Shell Uzantıları (extensions.gnome.org)",
+        kind: ProviderKind::UniversalApp,
+        probe_bins: &["gnome-extensions"],
+        probe_paths: &[],
+        config_candidates: &["~/.local/share/gnome-shell/extensions"],
+        cache_candidates: &["~/.local/share/gnome-shell/extensions"],
+        description: "Kullanıcıya kurulu GNOME Shell uzantılarını extensions.gnome.org API'si üzerinden denetler ve günceller",
+    },
 
     // --- 24..27: Multi-Runtime & Toolchain Version Managers ---
     CatalogDef {
@@ -563,6 +602,31 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
             if apps.is_dir() {
                 return Some(apps);
             }
+            let desktop_dir = home.join(".local/share/applications");
+            if let Ok(entries) = std::fs::read_dir(&desktop_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|s| s.to_str()) == Some("desktop") {
+                        if let Ok(txt) = std::fs::read_to_string(&p) {
+                            if txt.contains(".AppImage") || txt.contains(".appimage") {
+                                return Some(desktop_dir);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    if def.id == "gnome-extensions" {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let ext_dir = home.join(".local/share/gnome-shell/extensions");
+            if ext_dir.is_dir() {
+                if let Some(bin) = find_user_tool("gnome-extensions").or_else(|| find_in_path("gnome-extensions")) {
+                    return Some(bin);
+                }
+                return Some(ext_dir);
+            }
         }
         return None;
     }
@@ -600,6 +664,7 @@ pub fn probe_all_providers(settings: &RefitSettings) -> Vec<ProviderStatus> {
                 id: def.id.to_string(),
                 name: def.name.to_string(),
                 kind: def.kind,
+                capability: capability_for_provider(def.id),
                 detected: loc.is_some(),
                 enabled: sub_enabled,
                 location: loc.map(|p| p.display().to_string()),

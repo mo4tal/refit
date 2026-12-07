@@ -331,11 +331,13 @@ export function parseNodeOutdatedJson(stdout, provider = 'npm') {
                 if (!info || typeof info !== 'object' || !(info.latest || info.wanted))
                     return false;
                 if (provider === 'npm') {
-                    const loc = String(info.location ?? '');
-                    if (loc.startsWith('/usr/lib/') || loc.startsWith('/lib/'))
+                    const loc = String(info.location ?? '').trim();
+                    if (loc) {
+                        if (loc.startsWith('/usr/lib/') || loc.startsWith('/lib/'))
+                            return false;
+                    } else if (GLib.file_test(`/usr/lib/node_modules/${name}/package.json`, GLib.FileTest.IS_REGULAR)) {
                         return false;
-                    if (GLib.file_test(`/usr/lib/node_modules/${name}/package.json`, GLib.FileTest.IS_REGULAR))
-                        return false;
+                    }
                 }
                 return true;
             })

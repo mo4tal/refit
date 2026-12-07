@@ -734,3 +734,39 @@ msgstr "Sistem zaten güncel"
 
 msgid "All packages were already up to date."
 msgstr "Son denetimde tüm paketlerin zaten güncel olduğu doğrulandı."
+
+msgid "Review Cleanup"
+msgstr "Temizliği İncele"
+
+msgid "Individual Package Manager Controls (44 Supported)"
+msgstr "Tekil Paket Yöneticisi Kontrolleri (44 Desteklenen)"
+
+msgid "fwupd D-Bus"
+msgstr "fwupd D-Bus"
+
+msgid "All package managers share a single consolidated notification with Silent, GUI, and Terminal actions."
+msgstr "Tüm paket yöneticileri; Sessiz, GUI ve Terminal eylemleriyle tek ve sade bir bildirimde birleşir."
+
+msgid "Automatically follows Light/Dark shell themes and your GNOME Accent Color."
+msgstr "Açık/Koyu kabuk temalarına ve GNOME vurgu renginize otomatik uyum sağlar."
+
+msgid "Avoid checks and notifications during games or fullscreen videos"
+msgstr "Oyun veya tam ekran video sırasında denetim ve bildirimden kaçın"
+
+msgid "Bypass threshold whenever security advisories (CVE) are detected"
+msgstr "Güvenlik danışmanlıkları (CVE) tespit edildiğinde eşiği beklemeden bildir"
+
+msgid "No supported terminal detected in PATH; specify a custom executable below."
+msgstr "PATH içinde desteklenen terminal bulunamadı; aşağıya özel bir komut girin."
+
+msgid "Notify immediately for firmware (fwupd), kernel, and critical driver updates regardless of count"
+msgstr "Firmware (fwupd), çekirdek ve kritik sürücü güncellemelerinde sayıya bakmadan anında bildir"
+
+msgid "Packages matching these glob patterns always bypass the notification threshold and appear in the priority callout."
+msgstr "Bu glob desenleriyle eşleşen paketler bildirim eşiğini her zaman atlar ve öncelikli bölümde görünür."
+
+msgid "Stay silent when fewer than this many standard updates are waiting"
+msgstr "Bu sayıdan az standart güncelleme beklerken sessiz kal"
+
+msgid "Wait after login before performing the first automatic check"
+msgstr "Oturum açıldıktan sonra ilk otomatik denetimden önce bekleme süresi"

@@ -29,15 +29,17 @@ function makeButtonContent(iconName, labelText) {
 /**
  * Safely creates a Gio.Icon from a theme icon name or absolute file path.
  */
-function safeGIcon(iconName) {
+function safeGIcon(iconName, fallback = 'package-x-generic-symbolic') {
     if (!iconName)
-        return new Gio.ThemedIcon({ name: 'package-x-generic-symbolic' });
+        return new Gio.ThemedIcon({ name: fallback });
     if (iconName.startsWith('/'))
         return Gio.FileIcon.new(Gio.File.new_for_path(iconName));
+    if (iconName === fallback)
+        return new Gio.ThemedIcon({ name: fallback });
     try {
-        return Gio.Icon.new_for_string(iconName);
+        return Gio.ThemedIcon.new_from_names([iconName, `${iconName}-symbolic`, fallback]);
     } catch {
-        return new Gio.ThemedIcon({ name: 'package-x-generic-symbolic' });
+        return new Gio.ThemedIcon({ name: fallback });
     }
 }
 

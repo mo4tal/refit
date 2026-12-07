@@ -12,7 +12,7 @@
 [![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](extension/metadata.json)
 [![GTK4 + Libadwaita](https://img.shields.io/badge/UI-GTK4_%2B_Adwaita_%2B_TUI-8b5cf6?style=for-the-badge)](#visual-tour)
 [![Rust](https://img.shields.io/badge/Engine-Rust_2024-f97316?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Ecosystems](https://img.shields.io/badge/Package_Managers-42_Supported-10b981?style=for-the-badge)](#42-supported-ecosystems)
+[![Ecosystems](https://img.shields.io/badge/Package_Managers-44_Supported-10b981?style=for-the-badge)](#44-supported-ecosystems)
 
 <br/>
 
@@ -26,7 +26,7 @@
 
 Updating Linux shouldn't mean juggling 5 different terminals, guessing whether your custom `14px` cursor pack will break, or wondering why your 165Hz monitor drops to 60Hz on login.
 
-**Refit** brings **42 Linux package managers, hardware firmware (`fwupd`), desktop icon/cursor/GTK/font packs, low-level hardware diagnostics, and 28 cross-layer System Harmony checks** into one clear, fast, rollback-safe workstation — with **zero background clutter** and **zero telemetry**.
+**Refit** brings **44 Linux package managers, hardware firmware (`fwupd`), desktop icon/cursor/GTK/font packs, deep app discovery &amp; rollback-safe cleanup, low-level hardware diagnostics, and 28 cross-layer System Harmony checks** into one clear, fast, rollback-safe workstation — with **zero background clutter** and **zero telemetry**.
 
 <table>
   <tr>
@@ -91,7 +91,7 @@ Audits 2,400+ hardware/session/distro permutations across display refresh rates 
 
 ---
 
-### 5. Installed Sources First — Clean 42-Ecosystem Manager
+### 5. Installed Sources First — Clean 44-Ecosystem Manager
 Only package managers actually installed on your machine appear at the top with individual ON/OFF switches. The remaining supported distros/ecosystems stay neatly collapsed below so you never wonder why an uninstalled manager looks "active".
 
 <p align="center">
@@ -142,7 +142,7 @@ flowchart TB
         Daemon["refitd\nOn-Demand Session D-Bus (dev.mo4tal.Refit)"]
         GUI["refit-gui\nGTK4 + Libadwaita Observatory"]
         TUI["refit-tui\nRatatui + Crossterm TUI"]
-        Core["refit-core\n42 Providers · Xcursor Synth · EDID/PCIe Telemetry\n28 Harmony Rules · Checkpoints · 12-Class Self-Healing"]
+        Core["refit-core\n44 Providers · App Discovery · Cleanup · Xcursor Synth\nEDID/PCIe Telemetry · 28 Harmony Rules · Checkpoints"]
         Helper["refit-helper (Optional)\nSO_PEERCRED 0600 Socket Broker"]
     end
 
@@ -160,15 +160,15 @@ flowchart TB
 
 ---
 
-## 42 Supported Ecosystems
+## 44 Supported Ecosystems
 
 | Category | Supported Providers &amp; Engines |
 | :--- | :--- |
 | **OS &amp; Immutable System (15)** | `pacman` (`checkupdates`), `apt`, `dnf5`, `dnf`, `rpm-ostree` (Silverblue/Bazzite), `bootc`, `zypper` (Tumbleweed `dup` / Leap `up`), `xbps` (Void), `apk` (Alpine/Chimera), `emerge` (Gentoo), `eopkg` (Solus), `nixos` (`nixos-rebuild`), plus AUR helpers `paru`, `yay`, `pikaur` |
-| **Universal Apps &amp; Sandboxes (8)** | `flatpak`, `flatpak-unused` (unused runtime hygiene), `snap` (direct `/run/snapd.socket` HTTP), `brew` (Homebrew/Linuxbrew), `nix` (`nix profile` / `nix-env`), `guix`, `appimage`, `widevine` |
+| **Universal Apps &amp; Sandboxes (9)** | `flatpak`, `flatpak-unused` (unused runtime hygiene), `snap` (direct `/run/snapd.socket` HTTP), `brew` (Homebrew/Linuxbrew), `nix` (`nix profile` / `nix-env`), `guix`, `appimage`, `widevine`, `antigravity` |
 | **Toolchain &amp; Runtime Managers (4)** | `mise`, `asdf`, `rustup`, `volta` |
 | **Developer CLI Ecosystems (12)** | `bun`, `npm` (filters OS-owned `/usr/lib/node_modules`), `pnpm`, `yarn`, `deno`, `cargo` (`.crates2.json`), `uv`, `pipx`, `conda` / `mamba` / `micromamba`, `gem`, `composer`, `dotnet` |
-| **Firmware &amp; Desktop Appearance (3)** | `fwupd` / LVFS, `hatter` (atomic multi-variant icon engine), `desktop-themes` (universal Icon, Xcursor, GTK/Shell &amp; Font engine) |
+| **Firmware &amp; Desktop Appearance (4)** | `fwupd` / LVFS, `gnome-extensions` (GNOME Shell Extensions), `hatter` (atomic multi-variant icon engine), `desktop-themes` (universal Icon, Xcursor, GTK/Shell &amp; Font engine) |
 
 ---
 
@@ -251,7 +251,7 @@ make uninstall
 ```bash
 refit-gui          # Launch GTK4 + Libadwaita desktop app
 refit-tui          # Launch adaptive terminal UI
-make verify-all    # Run full test suite (54 GJS tests + 26 Rust tests + EGO gate + self-tests)
+make verify-all    # Run full test suite (64 GJS tests + 39 Rust tests + EGO gate + self-tests)
 ```
 
 | Interface | Shortcut | Action |
@@ -261,7 +261,7 @@ make verify-all    # Run full test suite (54 GJS tests + 26 Rust tests + EGO gat
 | **`refit-tui`** | `Space` | Toggle package selection OR toggle installed provider in tab `7` |
 | **`refit-tui`** | `u` / `U` | Update all selected (`u`) OR update only highlighted item (`U`) |
 | **`refit-tui`** | `p` | Hold/Skip highlighted package |
-| **`refit-tui`** | `1`..`8` / `l` / `R` / `/` / `?` | Switch tabs / Live Raw Log / Rollback / Search / Help |
+| **`refit-tui`** | `1`..`9` / `c` / `l` / `R` / `/` / `?` | Switch tabs (incl. Apps &amp; Cleanup) / Cleanup modal / Live Raw Log / Rollback / Search / Help |
 
 ---
 

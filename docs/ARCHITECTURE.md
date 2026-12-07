@@ -4,13 +4,13 @@
 
 | Path | Responsibility |
 | :--- | :--- |
-| `crates/refit-core/` | Pure-Rust shared engine: 43-provider catalog & parsers (including universal Antigravity 2.0 & CLI updater), Xcursor binary codec & resizer, Git Blob SHA-1 & archive verifier, EDID/PCIe/NVMe/USB/BT hardware scanner, 28-rule System Harmony engine, SQLite store, checkpoints, and 12-class self-healing executor. |
+| `crates/refit-core/` | Pure-Rust shared engine: 44-provider catalog & parsers (including universal Antigravity 2.0 & CLI updater), deep app discovery & upstream radar (`discovery.rs`), two-tier rollback-safe cleanup (`cleanup.rs`), 6-tier case-preserving icon resolver (`icons.rs`), Xcursor binary codec & resizer, Git Blob SHA-1 & archive verifier, EDID/PCIe/NVMe/USB/BT hardware scanner, 28-rule System Harmony engine, SQLite store, checkpoints, and 12-class self-healing executor. |
 | `crates/refit-daemon/` | `refitd`: On-demand Session D-Bus service (`dev.mo4tal.Refit`, `/dev/mo4tal/Refit`, interface `dev.mo4tal.Refit.Manager1`). |
 | `crates/refit-gui/` | `refit-gui` (`dev.mo4tal.Refit.Gui`): Adaptive GTK4 + Libadwaita desktop workstation with `GtkPaned` resizable inspector and `AdwBottomSheet` live raw log drawer. |
 | `crates/refit-tui/` | `refit-tui`: Adaptive 4-breakpoint Ratatui + Crossterm terminal workstation with `TestBackend` SVG exporter and `NO_COLOR` support. |
 | `crates/refit-helper/` | Optional root Polkit broker verifying caller identity with `SO_PEERCRED` over a `0600` Unix socket. |
 | `extension/` | Pure GJS/ESM GNOME Shell 46–51 extension (`refit@mo4tal.dev`), strictly separated between Shell runtime (`extension.js`, `lib/`) and GTK4/Adwaita preferences (`prefs.js`). |
-| `tests/` | 44 GJS core unit tests (`test_core.js`), automated EGO static compliance gate (`check_ego.py`), and D-Bus/smoke harnesses. |
+| `tests/` | 64 GJS core unit tests (`test_core.js`), automated EGO static compliance gate (`check_ego.py`), and D-Bus/smoke harnesses. |
 
 ## 2. D-Bus Contract (`dev.mo4tal.Refit.Manager1`)
 
@@ -24,7 +24,11 @@
   - `RollbackCheckpoint(checkpoint_id: s) -> s`
   - `SetProviderEnabled(provider_id: s, enabled: b) -> ()`
   - `RunHarmonyFix(fix_id: s) -> s`
-  - `OpenGui() -> ()` / `OpenTui() -> ()`
+  - `GetCleanupReport() -> s`
+  - `RunCleanup(category_ids: as, orphan_packages: as) -> s`
+  - `RepairDesktopEntry(app_id: s) -> s`
+  - `BindAppSource(app_id: s, source_url: s) -> s`
+  - `OpenGui(view: s) -> ()` / `OpenTui() -> ()`
 
 ## 3. Non-Blocking Scheduler & Execution Guarantees
 

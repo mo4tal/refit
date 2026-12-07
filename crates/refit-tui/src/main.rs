@@ -13,12 +13,13 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui::{Frame, Terminal};
 use refit_core::catalog::probe_all_providers;
 use refit_core::checkpoint::{build_rollback_plan, default_checkpoints_dir, list_checkpoints, UpdateCheckpoint};
+use refit_core::cleanup::{execute_cleanup_streaming, CleanupReport, CleanupTier};
 use refit_core::executor::{execute_rollback_streaming, execute_updates_streaming};
 use refit_core::harmony::HarmonyStatus;
 use refit_core::model::{PreflightReport, UpdateItem, UpdateSnapshot, Urgency, VersionBump};
 use refit_core::naming::diff_versions;
 use refit_core::providers::scan_all;
-use refit_core::settings::RefitSettings;
+use refit_core::settings::{CleanupPolicy, PostCleanupPolicy, RefitSettings};
 use refit_core::storage::{notify_daemon_snapshot_updated, RefitStore};
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -33,17 +34,19 @@ enum Category {
     Applications,
     Developer,
     HarmonyAndDevices,
+    AppsAndCleanup,
     ProvidersCatalog,
     Checkpoints,
 }
 
-const CATEGORIES: [Category; 8] = [
+const CATEGORIES: [Category; 9] = [
     Category::All,
     Category::Hardware,
     Category::System,
     Category::Applications,
     Category::Developer,
     Category::HarmonyAndDevices,
+    Category::AppsAndCleanup,
     Category::ProvidersCatalog,
     Category::Checkpoints,
 ];
@@ -57,6 +60,7 @@ impl Category {
             Self::Applications => "Uygulama",
             Self::Developer => "Geliştirici",
             Self::HarmonyAndDevices => "Sistem Uyumu",
+            Self::AppsAndCleanup => "Uygulama & Bakım",
             Self::ProvidersCatalog => "Kaynaklar",
             Self::Checkpoints => "Yedekler",
         }
@@ -69,7 +73,7 @@ impl Category {
             Self::System => item.category == "system",
             Self::Applications => item.category == "application",
             Self::Developer => item.category == "developer",
-            Self::HarmonyAndDevices | Self::ProvidersCatalog | Self::Checkpoints => false,
+            Self::HarmonyAndDevices | Self::AppsAndCleanup | Self::ProvidersCatalog | Self::Checkpoints => false,
         }
     }
 }
@@ -118,6 +122,19 @@ enum BgEvent {
     Error(String),
 }
 
+enum CleanupPromptMode {
+    PreUpdate(HashSet<String>),
+    PostUpdate,
+    Manual,
+}
+
+struct CleanupModal {
+    mode: CleanupPromptMode,
+    report: CleanupReport,
+    cursor: usize,
+    selected_cats: HashSet<String>,
+}
+
 struct App {
     settings: RefitSettings,
     snapshot: UpdateSnapshot,
@@ -131,6 +148,8 @@ struct App {
     show_raw_log: bool,
     show_help: bool,
     confirm_rollback_id: Option<String>,
+    cleanup_modal: Option<CleanupModal>,
+    last_op_was_cleanup: bool,
     applying: bool,
     active_stage: String,
     spinner_tick: usize,
@@ -164,6 +183,8 @@ impl App {
             show_raw_log: false,
             show_help: false,
             confirm_rollback_id: None,
+            cleanup_modal: None,
+            last_op_was_cleanup: false,
             applying: false,
             active_stage: String::new(),
             spinner_tick: 0,
@@ -181,7 +202,10 @@ impl App {
 
     fn filtered(&self) -> Vec<&UpdateItem> {
         let cat = self.current_category();
-        if matches!(cat, Category::HarmonyAndDevices | Category::ProvidersCatalog | Category::Checkpoints) {
+        if matches!(
+            cat,
+            Category::HarmonyAndDevices | Category::AppsAndCleanup | Category::ProvidersCatalog | Category::Checkpoints
+        ) {
             return Vec::new();
         }
         let q = self.query.to_lowercase();
@@ -253,11 +277,60 @@ impl App {
         out
     }
 
+    fn apps_and_cleanup_rows(&self) -> Vec<(String, String, Color)> {
+        let mut out = Vec::new();
+        for cat in &self.snapshot.cleanup_report.categories {
+            let col = if cat.tier == CleanupTier::Safe {
+                self.theme.success
+            } else {
+                self.theme.warning
+            };
+            let body = format!(
+                "{}\nKazanılacak: {}\n{}\nAyrıntılar: {}",
+                cat.description,
+                format_bytes(cat.reclaimable_bytes),
+                cat.safety_note,
+                cat.details.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+            );
+            out.push((format!("[Temizlik] {} ({})", cat.title, format_bytes(cat.reclaimable_bytes)), body, col));
+        }
+        for adv in &self.snapshot.upstream_advisories {
+            let col = if adv.is_prerelease { self.theme.warning } else { self.theme.accent };
+            let body = format!("{}\nKaynak: {}", adv.note, adv.source_url);
+            out.push((
+                format!("[Upstream] {} ({} → {})", adv.app_name, adv.installed_version, adv.upstream_version),
+                body,
+                col,
+            ));
+        }
+        for app in &self.snapshot.discovered_apps {
+            let col = if !app.config_issues.is_empty() {
+                self.theme.error
+            } else {
+                self.theme.muted
+            };
+            let mut body = format!(
+                "Kimlik : {}\nKaynak : {}\nSürüm  : {}\nYol    : {}\nKanal  : {}",
+                app.id,
+                app.provider_label,
+                app.installed_version.as_deref().unwrap_or("—"),
+                app.exec_path.as_deref().unwrap_or("—"),
+                app.update_channel
+            );
+            if !app.config_issues.is_empty() {
+                body.push_str(&format!("\n\nUyarı:\n  {}", app.config_issues.join("\n  ")));
+            }
+            out.push((format!("[{}] {}", app.ownership.label_tr(), app.name), body, col));
+        }
+        out
+    }
+
     fn current_list_len(&self) -> usize {
         match self.current_category() {
             Category::Checkpoints => self.checkpoints.len(),
             Category::ProvidersCatalog => self.snapshot.provider_catalog.len(),
             Category::HarmonyAndDevices => self.harmony_and_device_rows().len(),
+            Category::AppsAndCleanup => self.apps_and_cleanup_rows().len(),
             _ => self.filtered().len(),
         }
     }
@@ -389,6 +462,31 @@ impl App {
                             self.snapshot.items.len()
                         )
                     };
+                    let was_cleanup = self.last_op_was_cleanup;
+                    self.last_op_was_cleanup = false;
+                    if !was_cleanup && status != "already_up_to_date" {
+                        let ask_post = matches!(
+                            self.settings.post_update_cleanup_policy,
+                            PostCleanupPolicy::AskWhenAvailable | PostCleanupPolicy::AlwaysAsk
+                        ) && (!self.snapshot.cleanup_report.categories.is_empty()
+                            || self.settings.post_update_cleanup_policy == PostCleanupPolicy::AlwaysAsk);
+                        if ask_post {
+                            let selected_cats: HashSet<String> = self
+                                .snapshot
+                                .cleanup_report
+                                .categories
+                                .iter()
+                                .filter(|c| c.default_selected)
+                                .map(|c| c.id.clone())
+                                .collect();
+                            self.cleanup_modal = Some(CleanupModal {
+                                mode: CleanupPromptMode::PostUpdate,
+                                report: self.snapshot.cleanup_report.clone(),
+                                cursor: 0,
+                                selected_cats,
+                            });
+                        }
+                    }
                     finished = true;
                 }
                 BgEvent::Error(e) => {
@@ -594,7 +692,52 @@ fn draw_ui(f: &mut Frame, app: &mut App) {
         }
     }
 
-    if let Some(ref cp_id) = app.confirm_rollback_id {
+    if let Some(ref modal) = app.cleanup_modal {
+        if cols >= 48 && rows >= 12 {
+            let popup = centered_rect(78, 66, area);
+            f.render_widget(Clear, popup);
+            let title = match modal.mode {
+                CleanupPromptMode::PreUpdate(_) => " Güncelleme Öncesi Temizlik ",
+                CleanupPromptMode::PostUpdate => " Güncelleme Sonrası Temizlik ",
+                CleanupPromptMode::Manual => " Disk ve Önbellek Temizliği ",
+            };
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    format!(
+                        "Güvenli alan: {} · Son {} pacman sürümü korunur (↑/↓ gezin · Space seç · Enter temizle · s geç · Esc iptal)",
+                        format_bytes(modal.report.total_safe_bytes),
+                        app.settings.cleanup_cache_keep_versions
+                    ),
+                    Style::default().fg(app.theme.accent).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+            ];
+            if modal.report.categories.is_empty() {
+                lines.push(Line::from("Temizlenecek gereksiz dosya bulunamadı."));
+            } else {
+                for (idx, cat) in modal.report.categories.iter().enumerate() {
+                    let cur_mark = if idx == modal.cursor { "▸ " } else { "  " };
+                    let sel_mark = if modal.selected_cats.contains(&cat.id) { "[x] " } else { "[ ] " };
+                    let col = if cat.tier == CleanupTier::Safe {
+                        app.theme.success
+                    } else {
+                        app.theme.warning
+                    };
+                    lines.push(Line::from(vec![
+                        Span::raw(cur_mark),
+                        Span::styled(sel_mark, Style::default().fg(col).add_modifier(Modifier::BOLD)),
+                        Span::raw(format!("{} ({})", cat.title, format_bytes(cat.reclaimable_bytes))),
+                    ]));
+                }
+            }
+            f.render_widget(
+                Paragraph::new(lines)
+                    .block(Block::default().borders(Borders::ALL).title(title))
+                    .wrap(Wrap { trim: true }),
+                popup,
+            );
+        }
+    } else if let Some(ref cp_id) = app.confirm_rollback_id {
         if cols >= 44 && rows >= 10 {
             let popup = centered_rect(72, 52, area);
             f.render_widget(Clear, popup);
@@ -666,6 +809,10 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
         .map(|(idx, c)| {
             let cnt_str = match *c {
                 Category::Checkpoints => format!("{}", app.checkpoints.len()),
+                Category::AppsAndCleanup => format!(
+                    "{}",
+                    app.snapshot.cleanup_report.categories.len() + app.snapshot.upstream_advisories.len()
+                ),
                 Category::ProvidersCatalog => {
                     format!("{}", app.snapshot.provider_catalog.iter().filter(|p| p.detected).count())
                 }
@@ -769,6 +916,22 @@ fn draw_center_list(f: &mut Frame, area: Rect, app: &mut App, total_cols: u16) {
             let title = format!(
                 " Sistem Uyumu ({}+ senaryo), Aktif Tema & Donanım ({}) ",
                 app.snapshot.harmony_report.evaluated_scenarios,
+                rows.len()
+            );
+            let items: Vec<ListItem> = rows
+                .into_iter()
+                .map(|(head, _, col)| ListItem::new(Span::styled(format!(" {head}"), Style::default().fg(col))))
+                .collect();
+            let list = List::new(items)
+                .block(Block::default().borders(Borders::ALL).title(title))
+                .highlight_style(Style::default().bg(app.theme.highlight_bg).add_modifier(Modifier::BOLD));
+            f.render_stateful_widget(list, area, &mut app.list_state);
+            return;
+        }
+        Category::AppsAndCleanup => {
+            let rows = app.apps_and_cleanup_rows();
+            let title = format!(
+                " Uygulamalar & Disk Bakımı ({} öğe · c = Temizlik Sihirbazı) ",
                 rows.len()
             );
             let items: Vec<ListItem> = rows
@@ -900,6 +1063,22 @@ fn draw_detail_pane(f: &mut Frame, area: Rect, app: &App) {
         }
         Category::HarmonyAndDevices => {
             let rows = app.harmony_and_device_rows();
+            if let Some(idx) = app.list_state.selected() {
+                if let Some((head, detail, col)) = rows.get(idx) {
+                    let lines = vec![
+                        Line::from(Span::styled(head.clone(), Style::default().fg(*col).add_modifier(Modifier::BOLD))),
+                        Line::from(""),
+                        Line::from(detail.clone()),
+                    ];
+                    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: true }), area);
+                    return;
+                }
+            }
+            f.render_widget(Paragraph::new("Öğe seçin.").block(block), area);
+            return;
+        }
+        Category::AppsAndCleanup => {
+            let rows = app.apps_and_cleanup_rows();
             if let Some(idx) = app.list_state.selected() {
                 if let Some((head, detail, col)) = rows.get(idx) {
                     let lines = vec![
@@ -1068,6 +1247,9 @@ fn mock_snapshot() -> UpdateSnapshot {
         active_themes: Vec::new(),
         hardware_audit: Default::default(),
         harmony_report: Default::default(),
+        discovered_apps: Vec::new(),
+        upstream_advisories: Vec::new(),
+        cleanup_report: Default::default(),
     }
 }
 
@@ -1181,6 +1363,143 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
         }
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
+                if let Some(mut modal) = app.cleanup_modal.take() {
+                    match key.code {
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            if !modal.report.categories.is_empty() {
+                                modal.cursor = (modal.cursor + 1).min(modal.report.categories.len() - 1);
+                            }
+                            app.cleanup_modal = Some(modal);
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            modal.cursor = modal.cursor.saturating_sub(1);
+                            app.cleanup_modal = Some(modal);
+                        }
+                        KeyCode::Char(' ') => {
+                            if let Some(cat) = modal.report.categories.get(modal.cursor) {
+                                if modal.selected_cats.contains(&cat.id) {
+                                    modal.selected_cats.remove(&cat.id);
+                                } else {
+                                    modal.selected_cats.insert(cat.id.clone());
+                                }
+                            }
+                            app.cleanup_modal = Some(modal);
+                        }
+                        KeyCode::Char('s') => {
+                            if let CleanupPromptMode::PreUpdate(selected_ids) = modal.mode {
+                                app.last_op_was_cleanup = false;
+                                app.applying = true;
+                                app.show_raw_log = true;
+                                app.raw_log_buf.clear();
+                                let (tx, rx) = mpsc::channel::<BgEvent>();
+                                app.bg_rx = Some(rx);
+                                std::thread::spawn(move || {
+                                    let tx_c = tx.clone();
+                                    let pre_snap = scan_all(&HashMap::new());
+                                    let verified: Vec<UpdateItem> = pre_snap
+                                        .items
+                                        .iter()
+                                        .filter(|i| !i.held && selected_ids.contains(&i.id))
+                                        .cloned()
+                                        .collect();
+                                    if verified.is_empty() {
+                                        let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
+                                        let _ = tx.send(BgEvent::Finished {
+                                            status: "already_up_to_date".into(),
+                                            self_healed: 0,
+                                            fresh_snapshot: pre_snap,
+                                            fresh_checkpoints,
+                                        });
+                                        return;
+                                    }
+                                    match execute_updates_streaming("tui", &verified, true, |_p, ch| {
+                                        let _ = tx_c.send(BgEvent::Chunk(ch.to_string()));
+                                    }) {
+                                        Ok(m) => {
+                                            let fresh_snapshot = scan_all(&HashMap::new());
+                                            let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
+                                            let _ = tx.send(BgEvent::Finished {
+                                                status: m.status,
+                                                self_healed: m.self_healed_count,
+                                                fresh_snapshot,
+                                                fresh_checkpoints,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(BgEvent::Error(e.to_string()));
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        KeyCode::Enter => {
+                            let cats: Vec<String> = modal.selected_cats.into_iter().collect();
+                            let pending = match modal.mode {
+                                CleanupPromptMode::PreUpdate(ids) => Some(ids),
+                                _ => None,
+                            };
+                            app.last_op_was_cleanup = pending.is_none();
+                            app.applying = true;
+                            app.show_raw_log = true;
+                            app.raw_log_buf.clear();
+                            let settings_c = app.settings.clone();
+                            let (tx, rx) = mpsc::channel::<BgEvent>();
+                            app.bg_rx = Some(rx);
+                            std::thread::spawn(move || {
+                                let tx_c = tx.clone();
+                                if !cats.is_empty() {
+                                    let _ = execute_cleanup_streaming(&settings_c, &cats, &[], |_p, ch| {
+                                        let _ = tx_c.send(BgEvent::Chunk(ch.to_string()));
+                                    });
+                                }
+                                if let Some(selected_ids) = pending {
+                                    let pre_snap = scan_all(&HashMap::new());
+                                    let verified: Vec<UpdateItem> = pre_snap
+                                        .items
+                                        .iter()
+                                        .filter(|i| !i.held && selected_ids.contains(&i.id))
+                                        .cloned()
+                                        .collect();
+                                    if !verified.is_empty() {
+                                        match execute_updates_streaming("tui", &verified, true, |_p, ch| {
+                                            let _ = tx_c.send(BgEvent::Chunk(ch.to_string()));
+                                        }) {
+                                            Ok(m) => {
+                                                let fresh_snapshot = scan_all(&HashMap::new());
+                                                let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
+                                                let _ = tx.send(BgEvent::Finished {
+                                                    status: m.status,
+                                                    self_healed: m.self_healed_count,
+                                                    fresh_snapshot,
+                                                    fresh_checkpoints,
+                                                });
+                                                return;
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(BgEvent::Error(e.to_string()));
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                                let fresh_snapshot = scan_all(&HashMap::new());
+                                let fresh_checkpoints = list_checkpoints(&default_checkpoints_dir(), 30);
+                                let _ = tx.send(BgEvent::Finished {
+                                    status: "success".into(),
+                                    self_healed: 0,
+                                    fresh_snapshot,
+                                    fresh_checkpoints,
+                                });
+                            });
+                        }
+                        KeyCode::Esc | KeyCode::Char('q') => {}
+                        _ => {
+                            app.cleanup_modal = Some(modal);
+                        }
+                    }
+                    continue;
+                }
+
                 if let Some(cp_id) = app.confirm_rollback_id.clone() {
                     match key.code {
                         KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('e') | KeyCode::Char('E') => {
@@ -1352,6 +1671,32 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                             app.status_msg = "Güncellenecek seçili paket yok.".into();
                             continue;
                         }
+                        let ask_pre = match app.settings.pre_update_cleanup_policy {
+                            CleanupPolicy::AlwaysAsk => !app.snapshot.cleanup_report.categories.is_empty(),
+                            CleanupPolicy::WhenThresholdOrLowSpace => {
+                                app.snapshot.cleanup_report.recommends_pre_cleanup
+                                    && !app.snapshot.cleanup_report.categories.is_empty()
+                            }
+                            CleanupPolicy::Never => false,
+                        };
+                        if ask_pre {
+                            let selected_cats: HashSet<String> = app
+                                .snapshot
+                                .cleanup_report
+                                .categories
+                                .iter()
+                                .filter(|c| c.default_selected)
+                                .map(|c| c.id.clone())
+                                .collect();
+                            app.cleanup_modal = Some(CleanupModal {
+                                mode: CleanupPromptMode::PreUpdate(selected_ids),
+                                report: app.snapshot.cleanup_report.clone(),
+                                cursor: 0,
+                                selected_cats,
+                            });
+                            continue;
+                        }
+                        app.last_op_was_cleanup = false;
                         app.applying = true;
                         app.show_raw_log = true;
                         app.raw_log_buf.clear();
@@ -1423,10 +1768,21 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                         app.searching = true;
                         app.query.clear();
                     }
-                    KeyCode::Char('c') => {
-                        app.cat_idx = 7;
-                        app.show_raw_log = false;
-                        app.clamp_selection();
+                    KeyCode::Char('c') if !app.applying => {
+                        let selected_cats: HashSet<String> = app
+                            .snapshot
+                            .cleanup_report
+                            .categories
+                            .iter()
+                            .filter(|c| c.default_selected)
+                            .map(|c| c.id.clone())
+                            .collect();
+                        app.cleanup_modal = Some(CleanupModal {
+                            mode: CleanupPromptMode::Manual,
+                            report: app.snapshot.cleanup_report.clone(),
+                            cursor: 0,
+                            selected_cats,
+                        });
                     }
                     KeyCode::Char('l') => app.show_raw_log = !app.show_raw_log,
                     KeyCode::Char('?') => app.show_help = !app.show_help,
@@ -1438,7 +1794,7 @@ fn run_interactive<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io:
                         }
                         app.show_help = false;
                     }
-                    KeyCode::Char(c @ '1'..='8') => {
+                    KeyCode::Char(c @ '1'..='9') => {
                         app.cat_idx = (c as usize) - ('1' as usize);
                         app.show_raw_log = false;
                         app.clamp_selection();

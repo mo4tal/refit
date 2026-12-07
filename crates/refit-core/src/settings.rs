@@ -18,6 +18,33 @@ fn default_workers() -> usize {
     4
 }
 
+fn default_keep_versions() -> u8 {
+    2
+}
+
+fn default_threshold_mb() -> u64 {
+    1024
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupPolicy {
+    AlwaysAsk,
+    #[default]
+    WhenThresholdOrLowSpace,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PostCleanupPolicy {
+    #[default]
+    AskWhenAvailable,
+    AlwaysAsk,
+    AutoSafeOnly,
+    Never,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RefitSettings {
     /// Provider IDs explicitly disabled by the user (all detected providers are enabled by default).
@@ -67,6 +94,46 @@ pub struct RefitSettings {
     /// Maximum parallel worker threads during provider scans (bounded 1..=8).
     #[serde(default = "default_workers")]
     pub max_parallel_workers: usize,
+
+    /// Check AUR VCS (`-git`, `-svn`, `-hg`) packages using `--devel`.
+    #[serde(default = "default_true")]
+    pub check_aur_devel: bool,
+
+    /// Check GNOME Shell extensions (`extensions.gnome.org`) for updates.
+    #[serde(default = "default_true")]
+    pub check_gnome_extensions: bool,
+
+    /// Discover and check AppImages & standalone user applications across `.desktop`, `/opt`, and `~/.local/bin`.
+    #[serde(default = "default_true")]
+    pub check_appimages_and_standalone: bool,
+
+    /// Read-only upstream release lag checks for distro/foreign apps.
+    #[serde(default = "default_true")]
+    pub check_upstream_radar: bool,
+
+    /// Include beta/rc/pre-release tags in read-only Upstream Radar advisories.
+    #[serde(default)]
+    pub include_prereleases: bool,
+
+    /// User-bound upstream source URLs for discovered apps (`app_id -> url`).
+    #[serde(default)]
+    pub custom_app_sources: HashMap<String, String>,
+
+    /// Pre-update cleanup prompt policy.
+    #[serde(default)]
+    pub pre_update_cleanup_policy: CleanupPolicy,
+
+    /// Post-update cleanup prompt/automation policy.
+    #[serde(default)]
+    pub post_update_cleanup_policy: PostCleanupPolicy,
+
+    /// Number of old package versions to keep in pacman cache for rollback safety (1..=5).
+    #[serde(default = "default_keep_versions")]
+    pub cleanup_cache_keep_versions: u8,
+
+    /// Minimum safe reclaimable cache size (MiB) before pre-update cleanup is recommended (128..=65536).
+    #[serde(default = "default_threshold_mb")]
+    pub cleanup_threshold_mb: u64,
 }
 
 impl Default for RefitSettings {
@@ -84,6 +151,16 @@ impl Default for RefitSettings {
             custom_theme_urls: HashMap::new(),
             pinned_package_ids: HashSet::new(),
             max_parallel_workers: 4,
+            check_aur_devel: true,
+            check_gnome_extensions: true,
+            check_appimages_and_standalone: true,
+            check_upstream_radar: true,
+            include_prereleases: false,
+            custom_app_sources: HashMap::new(),
+            pre_update_cleanup_policy: CleanupPolicy::WhenThresholdOrLowSpace,
+            post_update_cleanup_policy: PostCleanupPolicy::AskWhenAvailable,
+            cleanup_cache_keep_versions: 2,
+            cleanup_threshold_mb: 1024,
         }
     }
 }
@@ -107,6 +184,8 @@ impl RefitSettings {
             .and_then(|txt| serde_json::from_str(&txt).ok())
             .unwrap_or_default();
         s.max_parallel_workers = s.max_parallel_workers.clamp(1, 8);
+        s.cleanup_cache_keep_versions = s.cleanup_cache_keep_versions.clamp(1, 5);
+        s.cleanup_threshold_mb = s.cleanup_threshold_mb.clamp(128, 65536);
         s
     }
 
@@ -159,12 +238,26 @@ mod tests {
         assert!(cfg.is_provider_enabled("bun"));
         cfg.set_provider_enabled("bun", false);
         cfg.check_active_icon_theme = false;
+        cfg.include_prereleases = true;
+        cfg.pre_update_cleanup_policy = CleanupPolicy::AlwaysAsk;
+        cfg.post_update_cleanup_policy = PostCleanupPolicy::AutoSafeOnly;
+        cfg.cleanup_cache_keep_versions = 3;
+        cfg.custom_app_sources.insert("appimage:pdfcraft".into(), "https://github.com/example/pdfcraft".into());
         cfg.save_to(&tmp).unwrap();
 
         let loaded = RefitSettings::load_from(&tmp);
         assert!(!loaded.is_provider_enabled("bun"));
         assert!(!loaded.check_active_icon_theme);
         assert!(loaded.check_hardware_peripherals);
+        assert!(loaded.check_aur_devel);
+        assert!(loaded.include_prereleases);
+        assert_eq!(loaded.pre_update_cleanup_policy, CleanupPolicy::AlwaysAsk);
+        assert_eq!(loaded.post_update_cleanup_policy, PostCleanupPolicy::AutoSafeOnly);
+        assert_eq!(loaded.cleanup_cache_keep_versions, 3);
+        assert_eq!(
+            loaded.custom_app_sources.get("appimage:pdfcraft").map(String::as_str),
+            Some("https://github.com/example/pdfcraft")
+        );
 
         let _ = fs::remove_file(&tmp);
     }

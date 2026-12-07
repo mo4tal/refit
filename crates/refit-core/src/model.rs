@@ -2,7 +2,9 @@
 // Canonical data model shared across GNOME Shell extension (D-Bus), GUI, TUI, and storage.
 
 use crate::catalog::ProviderStatus;
+use crate::cleanup::CleanupReport;
 use crate::diagnostics::DiagnosticFinding;
+use crate::discovery::{DiscoveredApp, UpstreamAdvisory};
 use crate::hardware::HardwareAuditReport;
 use crate::harmony::HarmonyReport;
 use crate::themes::ActiveThemeStatus;
@@ -120,6 +122,12 @@ pub struct UpdateSnapshot {
     pub hardware_audit: HardwareAuditReport,
     #[serde(default)]
     pub harmony_report: HarmonyReport,
+    #[serde(default)]
+    pub discovered_apps: Vec<DiscoveredApp>,
+    #[serde(default)]
+    pub upstream_advisories: Vec<UpstreamAdvisory>,
+    #[serde(default)]
+    pub cleanup_report: CleanupReport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -545,6 +545,32 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
         }
     }
 
+    // 6c. .NET global tools & Widevine CDM
+    let dotnet_pkgs = selected_names("dotnet");
+    if !dotnet_pkgs.is_empty() {
+        if let Some(bin) = find_user_tool("dotnet") {
+            let mut argv = vec![bin.display().to_string(), "tool".into(), "update".into(), "-g".into()];
+            argv.extend(dotnet_pkgs);
+            steps.push(PlannedStep {
+                provider: "dotnet".into(),
+                label: ".NET global araçları".into(),
+                argv,
+                needs_root: false,
+            });
+        }
+    }
+
+    if has_provider("widevine") {
+        if let Some(bin) = find_user_tool("helium-widevine-update").or_else(|| find_user_tool("widevine-installer")) {
+            steps.push(PlannedStep {
+                provider: "widevine".into(),
+                label: "Widevine CDM bileşeni".into(),
+                argv: vec![bin.display().to_string()],
+                needs_root: false,
+            });
+        }
+    }
+
     // 7. Active & Installed Desktop Icon, Cursor, GTK/Shell Theme & Font Repositories (`hatter-update` / `git`)
     for theme_item in active.iter().filter(|i| i.provider == "desktop-themes") {
         if let Some(op) = crate::themes::decode_op_id(&theme_item.raw_name) {
@@ -774,8 +800,13 @@ where
     let run_antigravity_app = items
         .iter()
         .any(|i| !i.held && i.provider == "antigravity" && i.raw_name == "antigravity-app");
+    let gnome_ext_uuids: Vec<String> = items
+        .iter()
+        .filter(|i| !i.held && i.provider == "gnome-extensions")
+        .map(|i| i.raw_name.clone())
+        .collect();
 
-    if steps.is_empty() && archive_theme_ops.is_empty() && !run_antigravity_app {
+    if steps.is_empty() && archive_theme_ops.is_empty() && !run_antigravity_app && gnome_ext_uuids.is_empty() {
         let msg = "[refit] Uygulanacak güncelleme adımı bulunamadı.\n";
         raw_log.append_raw("refit", "info", "empty", msg.as_bytes())?;
         on_line("refit", msg);
@@ -812,7 +843,7 @@ where
     let mut had_error = false;
     let mut succeeded_steps = 0usize;
 
-    let total_units = steps.len() + archive_theme_ops.len() + usize::from(run_antigravity_app);
+    let total_units = steps.len() + archive_theme_ops.len() + usize::from(run_antigravity_app) + gnome_ext_uuids.len();
 
     // 2. Execute each CLI step with live 4 KiB streaming + automated diagnostics & safe self-healing
     for (idx, step) in steps.iter().enumerate() {
@@ -986,6 +1017,71 @@ where
                 let emsg = format!("[antigravity] Güncelleme başarısız: {e}\n");
                 let _ = raw_log.append_raw("antigravity", "error", "antigravity_fail", emsg.as_bytes());
                 on_line("antigravity", &emsg);
+            }
+        }
+    }
+
+    // 2d. Execute GNOME Shell Extension Updates (`extensions.gnome.org` -> `gnome-extensions install --force`)
+    if !gnome_ext_uuids.is_empty() {
+        if !providers_ran.iter().any(|p| p == "gnome-extensions") {
+            providers_ran.push("gnome-extensions".into());
+        }
+        let curl_bin = find_in_path("curl");
+        let ge_bin = find_in_path("gnome-extensions");
+        let shell_ver = find_in_path("gnome-shell")
+            .and_then(|b| Command::new(b).arg("--version").output().ok())
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .last()
+                    .map(|s| s.split('.').next().unwrap_or(s).to_string())
+            })
+            .unwrap_or_else(|| "49".to_string());
+
+        for uuid in &gnome_ext_uuids {
+            let banner = format!("\n=== [GNOME Uzantısı] {uuid} güncelleniyor… ===\n");
+            let _ = raw_log.append_raw("gnome-extensions", "info", "ext_start", banner.as_bytes());
+            on_line("gnome-extensions", &banner);
+            match (curl_bin.as_ref(), ge_bin.as_ref()) {
+                (Some(curl), Some(ge)) => {
+                    let zip_path = std::env::temp_dir().join(format!("refit-ext-{uuid}-{}.zip", std::process::id()));
+                    let dl_url = format!(
+                        "https://extensions.gnome.org/download-extension/{uuid}.shell-extension.zip?shell_version={shell_ver}"
+                    );
+                    let dl_ok = Command::new(curl)
+                        .args(["-fSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "-o"])
+                        .arg(&zip_path)
+                        .arg(&dl_url)
+                        .stdin(Stdio::null())
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    if dl_ok {
+                        let inst_ok = Command::new(ge)
+                            .args(["install", "--force"])
+                            .arg(&zip_path)
+                            .stdin(Stdio::null())
+                            .status()
+                            .is_ok_and(|s| s.success());
+                        let _ = fs::remove_file(&zip_path);
+                        if inst_ok {
+                            succeeded_steps += 1;
+                            let ok_msg = format!("[gnome-extensions] {uuid} güncellendi.\n");
+                            on_line("gnome-extensions", &ok_msg);
+                        } else {
+                            had_error = true;
+                            on_line("gnome-extensions", &format!("[gnome-extensions] {uuid} kurulumu başarısız.\n"));
+                        }
+                    } else {
+                        let _ = fs::remove_file(&zip_path);
+                        had_error = true;
+                        on_line("gnome-extensions", &format!("[gnome-extensions] {uuid} indirilemedi.\n"));
+                    }
+                }
+                _ => {
+                    had_error = true;
+                    on_line("gnome-extensions", "[gnome-extensions] curl veya gnome-extensions bulunamadı.\n");
+                }
             }
         }
     }

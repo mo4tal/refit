@@ -31,6 +31,22 @@ const MANAGER_XML = `
       <arg type="s" name="fix_id" direction="in"/>
       <arg type="s" name="message" direction="out"/>
     </method>
+    <method name="GetCleanupReport">
+      <arg type="s" name="json" direction="out"/>
+    </method>
+    <method name="RunCleanup">
+      <arg type="as" name="category_ids" direction="in"/>
+      <arg type="as" name="orphan_pkgs" direction="in"/>
+      <arg type="s" name="json" direction="out"/>
+    </method>
+    <method name="RepairDesktopEntry">
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="message" direction="out"/>
+    </method>
+    <method name="BindAppSource">
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="url" direction="in"/>
+    </method>
     <method name="StartUpdate">
       <arg type="s" name="mode" direction="in"/>
       <arg type="as" name="selected_ids" direction="in"/>
@@ -226,6 +242,20 @@ export class CompanionBridge {
             return false;
         await this._proxy.OpenTuiAsync(view);
         return true;
+    }
+
+    async getCleanupReport() {
+        if (!this.available)
+            return null;
+        const [json] = await this._proxy.GetCleanupReportAsync();
+        return JSON.parse(json);
+    }
+
+    async runCleanup(categoryIds = [], orphanPkgs = []) {
+        if (!this.available)
+            return null;
+        const [json] = await this._proxy.RunCleanupAsync(categoryIds, orphanPkgs);
+        return JSON.parse(json);
     }
 
     /** Synchronous cleanup for GNOME Shell 51+ compliance. */

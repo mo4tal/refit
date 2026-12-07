@@ -440,9 +440,34 @@ export default class RefitExtension extends Extension {
             return;
         }
 
-        const actions = this._state.rebootRequired
-            ? [{ label: _('Restart Now'), cb: () => this._requestReboot() }]
-            : [];
+        const actions = [];
+        if (this._state.rebootRequired)
+            actions.push({ label: _('Restart Now'), cb: () => this._requestReboot() });
+        if (this._companion?.available) {
+            this._companion.getCleanupReport().then(rep => {
+                if (!this._state || this._cancellable?.is_cancelled())
+                    return;
+                const safeBytes = Number(rep?.total_safe_bytes ?? 0);
+                if (safeBytes >= 512 * 1024 * 1024) {
+                    actions.push({
+                        label: `${_('Review Cleanup')} (${formatBytes(safeBytes)})`,
+                        cb: () => this._companion.openGui('cleanup'),
+                    });
+                }
+                this._sendNotification(
+                    info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
+                    this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
+                    actions
+                );
+            }).catch(() => {
+                this._sendNotification(
+                    info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
+                    this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
+                    actions
+                );
+            });
+            return;
+        }
         this._sendNotification(
             info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
             this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
@@ -469,11 +494,19 @@ export default class RefitExtension extends Extension {
 
     _sendNotification(title, body, actions = [], opts = {}) {
         if (!this._notifSource) {
-            const brandIconPath = `${this.path}/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg`;
+            const primarySymbolicPath = `${this.path}/icons/hicolor/symbolic/apps/dev.mo4tal.Refit.Gui-symbolic.svg`;
+            const statusSymbolicPath = `${this.path}/icons/hicolor/scalable/status/refit-updates-symbolic.svg`;
+            const notifIconPath = GLib.file_test(primarySymbolicPath, GLib.FileTest.EXISTS)
+                ? primarySymbolicPath
+                : (GLib.file_test(statusSymbolicPath, GLib.FileTest.EXISTS) ? statusSymbolicPath : null);
             const sourceOpts = { title: 'Refit' };
-            try {
-                sourceOpts.icon = Gio.icon_new_for_string(brandIconPath);
-            } catch {
+            if (notifIconPath) {
+                try {
+                    sourceOpts.icon = Gio.FileIcon.new(Gio.File.new_for_path(notifIconPath));
+                } catch {
+                    sourceOpts.iconName = 'software-update-available-symbolic';
+                }
+            } else {
                 sourceOpts.iconName = 'software-update-available-symbolic';
             }
             this._notifSource = new MessageTray.Source(sourceOpts);

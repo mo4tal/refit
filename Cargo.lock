@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "refit-core"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "libc",
  "rusqlite",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "refit-daemon"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "refit-core",
  "serde",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "refit-gui"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "refit-helper"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "libc",
  "refit-core",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "refit-tui"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "ratatui",

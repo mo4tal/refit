@@ -4,12 +4,14 @@
 // GUI launch (`OpenGui` -> `dev.mo4tal.Refit.Gui`), and TUI launch (`OpenTui`).
 
 use refit_core::checkpoint::{default_checkpoints_dir, list_checkpoints};
+use refit_core::cleanup::{execute_cleanup_streaming, scan_cleanup_candidates, CleanupTier};
+use refit_core::discovery::repair_app_desktop_entries;
 use refit_core::executor::{execute_rollback_streaming, execute_updates_streaming, find_companion_bin};
 use refit_core::harmony::apply_harmony_fix;
 use refit_core::model::{UpdateSnapshot, Urgency};
 use refit_core::preflight::{enriched_user_path, find_in_path};
 use refit_core::providers::scan_all;
-use refit_core::settings::RefitSettings;
+use refit_core::settings::{PostCleanupPolicy, RefitSettings};
 use refit_core::storage::RefitStore;
 use std::collections::HashMap;
 use std::fs;
@@ -193,6 +195,60 @@ impl RefitManager {
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
+    async fn get_cleanup_report(&self) -> zbus::fdo::Result<String> {
+        let rep = tokio::task::spawn_blocking(|| scan_cleanup_candidates(&RefitSettings::load()))
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        serde_json::to_string(&rep).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn run_cleanup(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        category_ids: Vec<String>,
+        orphan_pkgs: Vec<String>,
+    ) -> zbus::fdo::Result<String> {
+        let res = tokio::task::spawn_blocking(move || {
+            let settings = RefitSettings::load();
+            execute_cleanup_streaming(&settings, &category_ids, &orphan_pkgs, |_p, _c| {})
+        })
+        .await
+        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?
+        .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+
+        if let Ok(snap) = tokio::task::spawn_blocking(|| scan_all(&HashMap::new())).await {
+            let metrics = snapshot_metrics(&snap);
+            if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                let _ = store.save_snapshot(&snap);
+            }
+            {
+                let mut st = self.state.lock().await;
+                st.snapshot = Some(snap);
+            }
+            let _ = Self::snapshot_updated(&emitter, metrics.0, metrics.1, metrics.2).await;
+        }
+        serde_json::to_string(&res).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn repair_desktop_entry(&self, app_id: String) -> zbus::fdo::Result<String> {
+        tokio::task::spawn_blocking(move || repair_app_desktop_entries(&app_id))
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn bind_app_source(&self, app_id: String, url: String) -> zbus::fdo::Result<()> {
+        let mut cfg = RefitSettings::load();
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            cfg.custom_app_sources.remove(&app_id);
+        } else {
+            cfg.custom_app_sources.insert(app_id, trimmed);
+        }
+        cfg.save().map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        Ok(())
+    }
+
     async fn start_update(
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
@@ -257,6 +313,24 @@ impl RefitManager {
             execute_updates_streaming(&mode_c, &target_items, true, |_prov, _chunk| {})
         })
         .await;
+
+        // Optional non-blocking safe auto-cleanup after updates when configured (`AutoSafeOnly`)
+        let settings_after = RefitSettings::load();
+        if settings_after.post_update_cleanup_policy == PostCleanupPolicy::AutoSafeOnly {
+            let _ = tokio::task::spawn_blocking(move || {
+                let rep = scan_cleanup_candidates(&settings_after);
+                let safe_user_cats: Vec<String> = rep
+                    .categories
+                    .into_iter()
+                    .filter(|c| c.tier == CleanupTier::Safe && !c.needs_root)
+                    .map(|c| c.id)
+                    .collect();
+                if !safe_user_cats.is_empty() {
+                    let _ = execute_cleanup_streaming(&settings_after, &safe_user_cats, &[], |_p, _c| {});
+                }
+            })
+            .await;
+        }
 
         // Post-check: ALWAYS perform a final verification scan after updating
         let refreshed = tokio::task::spawn_blocking(|| scan_all(&HashMap::new())).await.ok();
@@ -356,10 +430,13 @@ impl RefitManager {
         Ok(())
     }
 
-    async fn open_gui(&self, _view: String) -> zbus::fdo::Result<()> {
+    async fn open_gui(&self, view: String) -> zbus::fdo::Result<()> {
         let bin = find_companion_bin("refit-gui")
             .ok_or_else(|| zbus::fdo::Error::Failed("refit-gui executable not found".into()))?;
         let mut cmd = Command::new(bin);
+        if !view.trim().is_empty() && view != "overview" {
+            cmd.args(["--view", view.trim()]);
+        }
         configure_desktop_env(&mut cmd);
         cmd.spawn()
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;

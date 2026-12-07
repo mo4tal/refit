@@ -12,7 +12,7 @@
 [![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](../extension/metadata.json)
 [![GTK4 + Libadwaita](https://img.shields.io/badge/Aray%C3%BCz-GTK4_%2B_Adwaita_%2B_TUI-8b5cf6?style=for-the-badge)](#ekran-görüntüleri)
 [![Rust](https://img.shields.io/badge/Motor-Rust_2024-f97316?style=for-the-badge&logo=rust&logoColor=white)](../Cargo.toml)
-[![Ekosistem](https://img.shields.io/badge/Paket_Y%C3%B6neticisi-42_Destekli-10b981?style=for-the-badge)](../README.md#42-supported-ecosystems)
+[![Ekosistem](https://img.shields.io/badge/Paket_Y%C3%B6neticisi-44_Destekli-10b981?style=for-the-badge)](../README.md#44-supported-ecosystems)
 
 <br/>
 
@@ -26,7 +26,7 @@
 
 Linux kullanırken sistem paketleri, Flatpak, AUR, geliştirici araçları, donanım yazılımları ve özel ikon/imleç paketleri için ayrı ayrı terminal komutları takip etmek zorunda kalmamak için tasarlandı.
 
-**Refit**, **42 farklı paket yöneticisini, donanım yazılımlarını (`fwupd`), masaüstü ikon/imleç/GTK/yazı tipi paketlerini, düşük seviye donanım tanısını ve 28 kurallı Sistem Uyumu denetimini** tek bir sade, anlaşılır ve geri alınabilir merkezde toplar — **sıfır telemetri**, **sıfır arka plan ağırlığı**.
+**Refit**, **44 farklı paket yöneticisini, donanım yazılımlarını (`fwupd`), masaüstü ikon/imleç/GTK/yazı tipi paketlerini, derin uygulama keşfi ve geri alınabilir temizlik motorunu, düşük seviye donanım tanısını ve 28 kurallı Sistem Uyumu denetimini** tek bir sade, anlaşılır ve geri alınabilir merkezde toplar — **sıfır telemetri**, **sıfır arka plan ağırlığı**.
 
 <table>
   <tr>
@@ -83,7 +83,7 @@ GDM giriş ekranı ile oturum yenileme hızı eşitlemesi (`60Hz → 165Hz` ekra
   <img src="assets/04-system-harmony.png" alt="Sistem Uyumu Matrisi" width="100%">
 </p>
 
-### 5. Önce Kurulu Kaynaklar — Temiz 42 Ekosistem Yöneticisi
+### 5. Önce Kurulu Kaynaklar — Temiz 44 Ekosistem Yöneticisi
 Yalnızca bilgisayarınızda kurulu olan paket yöneticileri en üstte aç/kapat anahtarlarıyla görünür; diğer Linux dağıtımlarına ait 30+ kaynak kafa karıştırmadan altta kapalı bölümde tutulur.
 
 <p align="center">

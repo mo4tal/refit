@@ -554,7 +554,7 @@ export default class RefitPreferences extends ExtensionPreferences {
 
         const catalogExpander = new Adw.ExpanderRow({
             use_markup: false,
-            title: _('Individual Package Manager Controls (42 Supported)'),
+            title: _('Individual Package Manager Controls (44 Supported)'),
             subtitle: _('Installed sources appear first and can be toggled individually'),
         });
         const disabledSet = new Set(compCfg.disabled_providers ?? []);

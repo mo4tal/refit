@@ -31,7 +31,8 @@ export function resolveSemanticIcon(rawName, category, urgency) {
         return 'computer-symbolic';
     if (lower.startsWith('ttf-') || lower.startsWith('otf-') || lower.includes('font'))
         return 'font-x-generic-symbolic';
-    if (lower.includes('alsa') || lower.includes('pipewire') || lower.includes('pulse') || lower.includes('wireplumber') || lower.includes('audio'))
+    if (lower.includes('alsa') || lower.includes('pipewire') || lower.includes('pulse') || lower.includes('wireplumber') || lower.includes('audio')
+        || lower.includes('mpg123') || lower.includes('flac') || lower.includes('opus') || lower.includes('vorbis') || lower.includes('sndfile'))
         return 'audio-card-symbolic';
     if (lower.includes('mesa') || lower.includes('vulkan') || lower.includes('nvidia') || lower.includes('amdgpu') || lower.includes('wayland') || lower.includes('xorg'))
         return 'video-display-symbolic';
@@ -43,6 +44,10 @@ export function resolveSemanticIcon(rawName, category, urgency) {
         return 'security-high-symbolic';
     if (lower.includes('ffmpeg') || lower.includes('gstreamer') || lower.includes('gst-') || lower.includes('mpv') || lower.includes('vlc'))
         return 'applications-multimedia-symbolic';
+    if (lower.includes('graphviz') || lower.includes('imagemagick') || lower.includes('inkscape') || lower.includes('gimp') || lower.includes('libwebp') || lower.includes('cairo'))
+        return 'applications-graphics-symbolic';
+    if (lower.includes('pandoc') || lower.includes('texlive') || lower.includes('poppler') || lower.includes('mupdf'))
+        return 'x-office-document-symbolic';
     if (lower.includes('btrfs') || lower.includes('zfs') || lower.includes('lvm') || lower.includes('nvme'))
         return 'drive-harddisk-symbolic';
     if (lower.endsWith('-docs') || lower.endsWith('-doc') || lower.startsWith('man-'))
@@ -51,7 +56,7 @@ export function resolveSemanticIcon(rawName, category, urgency) {
         return 'network-server-symbolic';
     if (lower.includes('gcc') || lower.includes('llvm') || lower.includes('clang') || lower.includes('cmake')
         || lower.includes('glib') || lower.includes('gjs') || lower.includes('python') || lower.includes('node')
-        || lower.includes('eslint') || lower.includes('rust') || lower.endsWith('-devel') || lower.includes('flex'))
+        || lower.includes('eslint') || lower.includes('rust') || lower.includes('haskell') || lower.endsWith('-devel') || lower.includes('flex'))
         return 'applications-engineering-symbolic';
     if (lower.includes('systemd') || lower.includes('grub') || lower.includes('mkinitcpio') || lower.includes('pacman') || lower.includes('cachy'))
         return 'emblem-system-symbolic';
@@ -118,10 +123,18 @@ export class MetadataResolver {
     }
 
     _lookupDesktop(rawName) {
-        const lower = (rawName ?? '').toLowerCase();
+        let lower = (rawName ?? '').toLowerCase();
+        for (const p of ['appimage:', 'standalone:', 'pkg:', 'flatpak:system:', 'flatpak:user:', 'flatpak:']) {
+            if (lower.startsWith(p)) {
+                lower = lower.slice(p.length);
+                break;
+            }
+        }
+        if (lower.startsWith('@') && lower.includes('/'))
+            lower = lower.split('/')[1];
         if (this._desktopByKey.has(lower))
             return this._desktopByKey.get(lower);
-        const stripped = lower.replace(/(-bin|-git|-nightly|-appimage)$/i, '');
+        const stripped = lower.replace(/(-bin|-git|-nightly|-appimage|-cli|-desktop)$/i, '');
         if (this._desktopByKey.has(stripped))
             return this._desktopByKey.get(stripped);
         const lastSeg = lower.split('.').pop();

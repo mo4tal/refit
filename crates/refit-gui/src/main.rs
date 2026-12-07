@@ -15,6 +15,8 @@ use gtk::{gdk, gio, glib, pango};
 use refit_core::assets::{infer_asset_from_url, load_assets_config, save_assets_config, CustomAssetSpec};
 use refit_core::catalog::{probe_all_providers, ProviderKind};
 use refit_core::checkpoint::{build_rollback_plan, default_checkpoints_dir, list_checkpoints};
+use refit_core::cleanup::{execute_cleanup_streaming, scan_cleanup_candidates, CleanupReport, CleanupTier};
+use refit_core::discovery::{repair_app_desktop_entries, OwnershipKind};
 use refit_core::executor::{default_runs_dir, execute_rollback_streaming, execute_updates_streaming, find_companion_bin};
 use refit_core::hardware::{HardwareAuditReport, HardwareDeviceEntry};
 use refit_core::harmony::{apply_harmony_fix, HarmonyCheck, HarmonyReport, HarmonyStatus};
@@ -22,7 +24,7 @@ use refit_core::model::{PreflightReport, UpdateItem, UpdateSnapshot, Urgency, Ve
 use refit_core::naming::diff_versions;
 use refit_core::providers::scan_all;
 use refit_core::rawlog::export_bug_report;
-use refit_core::settings::RefitSettings;
+use refit_core::settings::{CleanupPolicy, PostCleanupPolicy, RefitSettings};
 use refit_core::storage::{notify_daemon_snapshot_updated, RefitStore};
 use refit_core::themes::{decode_op_id, ActiveThemeStatus, ThemeUpdateOp};
 use std::cell::RefCell;
@@ -181,18 +183,20 @@ enum Category {
     Applications,
     Developer,
     ThemesAndAssets,
+    AppsAndCleanup,
     Harmony,
     ProvidersCatalog,
     History,
 }
 
-const ALL_CATEGORIES: [Category; 9] = [
+const ALL_CATEGORIES: [Category; 10] = [
     Category::All,
     Category::Hardware,
     Category::System,
     Category::Applications,
     Category::Developer,
     Category::ThemesAndAssets,
+    Category::AppsAndCleanup,
     Category::Harmony,
     Category::ProvidersCatalog,
     Category::History,
@@ -207,6 +211,7 @@ impl Category {
             Self::Applications => "Uygulamalar",
             Self::Developer => "Geliştirici",
             Self::ThemesAndAssets => "İkon, Tema ve Fontlar",
+            Self::AppsAndCleanup => "Uygulamalar ve Bakım",
             Self::Harmony => "Sistem Uyumu",
             Self::ProvidersCatalog => "Paket Yöneticileri",
             Self::History => "Geçmiş ve Geri Dönüş",
@@ -221,6 +226,7 @@ impl Category {
             Self::Applications => "application-x-executable-symbolic",
             Self::Developer => "utilities-terminal-symbolic",
             Self::ThemesAndAssets => "preferences-desktop-appearance-symbolic",
+            Self::AppsAndCleanup => "user-trash-symbolic",
             Self::Harmony => "emblem-default-symbolic",
             Self::ProvidersCatalog => "view-grid-symbolic",
             Self::History => "document-open-recent-symbolic",
@@ -235,8 +241,9 @@ impl Category {
             Self::Applications => "Flatpak, Snap ve masaüstü uygulamaları",
             Self::Developer => "Cargo, Bun, npm, uv, Rustup gibi geliştirici araçları",
             Self::ThemesAndAssets => "İkon paketleri, özel boyutlu imleçler, GTK temaları ve yazı tipleri",
+            Self::AppsAndCleanup => "Keşfedilen uygulamalar, upstream radar, kısayol onarımı ve güvenli disk temizliği",
             Self::Harmony => "Ekran yenileme hızı, GPU, imleç ve sistem ayarlarının uyumluluk denetimi",
-            Self::ProvidersCatalog => "Bu sistemde kurulu ve desteklenen paket kaynaklarını açıp kapatın",
+            Self::ProvidersCatalog => "Bu sistemde kurulu ve desteklenen paket kaynaklarını ve temizlik politikalarını yönetin",
             Self::History => "Otomatik güncelleme yedekleri, geri dönüş noktaları ve işlem kayıtları",
         }
     }
@@ -249,7 +256,7 @@ impl Category {
             Self::Applications => item.category == "application" && item.provider != "desktop-themes",
             Self::Developer => item.category == "developer",
             Self::ThemesAndAssets => item.provider == "desktop-themes",
-            Self::Harmony | Self::ProvidersCatalog | Self::History => false,
+            Self::AppsAndCleanup | Self::Harmony | Self::ProvidersCatalog | Self::History => false,
         }
     }
 }
@@ -292,12 +299,48 @@ fn build_refit_logo(size: i32) -> gtk::Image {
     img
 }
 
+fn ensure_icon_search_paths(theme: &gtk::IconTheme) {
+    let mut existing: HashSet<PathBuf> = theme.search_path().into_iter().collect();
+    let mut candidates = vec![
+        PathBuf::from("/var/lib/flatpak/exports/share/icons"),
+        PathBuf::from("/usr/share/pixmaps"),
+        PathBuf::from("/usr/share/icons"),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.insert(0, home.join(".local/share/icons"));
+        candidates.insert(1, home.join(".icons"));
+        candidates.insert(2, home.join(".local/share/flatpak/exports/share/icons"));
+    }
+    for dir in candidates {
+        if dir.is_dir() && !existing.contains(&dir) {
+            theme.add_search_path(&dir);
+            existing.insert(dir);
+        }
+    }
+}
+
 fn build_icon(icon_name: &str, size: i32) -> gtk::Image {
     let img = if icon_name.starts_with('/') && std::path::Path::new(icon_name).is_file() {
         let gicon = gio::FileIcon::new(&gio::File::for_path(icon_name));
         gtk::Image::from_gicon(&gicon)
+    } else if !icon_name.is_empty() {
+        if let Some(display) = gdk::Display::default() {
+            let theme = gtk::IconTheme::for_display(&display);
+            if theme.has_icon(icon_name) {
+                gtk::Image::from_icon_name(icon_name)
+            } else {
+                let sym = format!("{icon_name}-symbolic");
+                if theme.has_icon(&sym) {
+                    gtk::Image::from_icon_name(&sym)
+                } else {
+                    gtk::Image::from_icon_name("package-x-generic-symbolic")
+                }
+            }
+        } else {
+            gtk::Image::from_icon_name(icon_name)
+        }
     } else {
-        gtk::Image::from_icon_name(icon_name)
+        gtk::Image::from_icon_name("package-x-generic-symbolic")
     };
     img.set_pixel_size(size);
     img
@@ -552,6 +595,9 @@ fn empty_snapshot(settings: &RefitSettings) -> UpdateSnapshot {
         active_themes: Vec::new(),
         hardware_audit: HardwareAuditReport::default(),
         harmony_report: HarmonyReport::default(),
+        discovered_apps: Vec::new(),
+        upstream_advisories: Vec::new(),
+        cleanup_report: CleanupReport::default(),
     }
 }
 
@@ -948,6 +994,9 @@ fn mock_snapshot(settings: &RefitSettings) -> UpdateSnapshot {
                 },
             ],
         },
+        discovered_apps: Vec::new(),
+        upstream_advisories: Vec::new(),
+        cleanup_report: CleanupReport::default(),
     }
 }
 
@@ -972,6 +1021,225 @@ struct UiState {
     assets: Vec<CustomAssetSpec>,
     scanning: bool,
     applying: bool,
+    last_op_was_cleanup: bool,
+}
+
+#[derive(Clone)]
+enum CleanupDialogMode {
+    PreUpdate(Vec<UpdateItem>),
+    PostUpdate,
+    Manual,
+}
+
+fn spawn_cleanup_and_optional_update(
+    settings: RefitSettings,
+    selected_cats: Vec<String>,
+    selected_orphans: Vec<String>,
+    pending_items: Option<Vec<UpdateItem>>,
+    state: &Rc<RefCell<UiState>>,
+    poller: &Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>,
+) {
+    state.borrow_mut().last_op_was_cleanup = pending_items.is_none();
+    let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
+    std::thread::spawn(move || {
+        let tx_c = tx.clone();
+        if !selected_cats.is_empty() {
+            let _ = tx_c.send(StreamMsg::Chunk("=== [refit] Güvenli disk temizliği başlatılıyor… ===\n".into()));
+            match execute_cleanup_streaming(&settings, &selected_cats, &selected_orphans, |_p, chunk| {
+                let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
+            }) {
+                Ok(res) => {
+                    let mb = res.reclaimed_bytes_estimated / (1024 * 1024);
+                    let _ = tx_c.send(StreamMsg::Chunk(format!(
+                        "\n[temizlik] Tamamlandı (~{mb} MiB alan açıldı).\n"
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx_c.send(StreamMsg::Chunk(format!("\n[temizlik] Uyarı: {e}\n")));
+                }
+            }
+        }
+        if let Some(items) = pending_items {
+            if !items.is_empty() {
+                let requested_ids: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
+                let _ = tx_c.send(StreamMsg::Chunk("\n=== [refit] Güncelleme öncesi son denetim yapılıyor… ===\n".into()));
+                let pre_snap = scan_all(&HashMap::new());
+                if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                    let _ = store.save_snapshot(&pre_snap);
+                    notify_daemon_snapshot_updated();
+                }
+                let verified: Vec<UpdateItem> = pre_snap
+                    .items
+                    .into_iter()
+                    .filter(|i| !i.held && requested_ids.contains(&i.id))
+                    .collect();
+                if verified.is_empty() {
+                    let _ = tx.send(StreamMsg::Done {
+                        status: "already_up_to_date".into(),
+                        self_healed: 0,
+                        diag_summary: None,
+                    });
+                    return;
+                }
+                match execute_updates_streaming("gui", &verified, true, |_p, chunk| {
+                    let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
+                }) {
+                    Ok(m) => {
+                        let diag_summary = m
+                            .boot_health_warning
+                            .clone()
+                            .or_else(|| m.diagnostics.first().map(|d| format!("{}: {}", d.title, d.explanation)));
+                        let _ = tx.send(StreamMsg::Done {
+                            status: m.status,
+                            self_healed: m.self_healed_count,
+                            diag_summary,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(StreamMsg::Error(e.to_string()));
+                    }
+                }
+                return;
+            }
+        }
+        let _ = tx.send(StreamMsg::Done {
+            status: "success".into(),
+            self_healed: 0,
+            diag_summary: None,
+        });
+    });
+    let lbl = if matches!(state.borrow().last_op_was_cleanup, true) {
+        "Temizleniyor…"
+    } else {
+        "Temizleniyor ve Güncelleniyor…"
+    };
+    poller(rx, lbl);
+}
+
+fn present_cleanup_dialog(
+    win: &adw::ApplicationWindow,
+    report: &CleanupReport,
+    mode: CleanupDialogMode,
+    state: Rc<RefCell<UiState>>,
+    poller: Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>,
+) {
+    let heading = match &mode {
+        CleanupDialogMode::PreUpdate(_) => "Güncelleme Öncesi Gereksiz Dosyalar",
+        CleanupDialogMode::PostUpdate => "Güncelleme Sonrası Temizlik",
+        CleanupDialogMode::Manual => "Güvenli Disk ve Önbellek Temizliği",
+    };
+    let body = format!(
+        "Güvenli temizlenebilir: {} · Dikkatli seçim (yetim paket/günlük): {}.\nPacman geri dönüş noktaları için son {} sürüm korunur.",
+        format_bytes(report.total_safe_bytes),
+        format_bytes(report.total_caution_bytes),
+        state.borrow().settings.cleanup_cache_keep_versions
+    );
+
+    let dlg = adw::AlertDialog::builder().heading(heading).body(&body).build();
+    let box_root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let grp = adw::PreferencesGroup::new();
+
+    let cat_switches: Rc<RefCell<Vec<(String, gtk::Switch)>>> = Rc::new(RefCell::new(Vec::new()));
+    let orphan_checks: Rc<RefCell<Vec<(String, gtk::CheckButton)>>> = Rc::new(RefCell::new(Vec::new()));
+
+    for cat in &report.categories {
+        let sub = format!("{} · {}", format_bytes(cat.reclaimable_bytes), cat.safety_note);
+        if cat.id == "pacman_orphans" {
+            let exp = plain_expander(&cat.title, &sub);
+            let sw = gtk::Switch::builder().active(false).valign(gtk::Align::Center).build();
+            exp.add_suffix(&sw);
+            cat_switches.borrow_mut().push((cat.id.clone(), sw.clone()));
+            for pkg in &cat.details {
+                let cb = gtk::CheckButton::with_label(pkg);
+                cb.set_active(false);
+                let r = adw::ActionRow::new();
+                r.add_prefix(&cb);
+                r.set_title(pkg);
+                r.set_subtitle("Yetim paket (yalnızca gereksizse işaretleyin)");
+                exp.add_row(&r);
+                orphan_checks.borrow_mut().push((pkg.clone(), cb));
+            }
+            grp.add(&exp);
+        } else {
+            let row = plain_switch(&cat.title, &sub, cat.default_selected);
+            let sw = gtk::Switch::builder()
+                .active(cat.default_selected)
+                .valign(gtk::Align::Center)
+                .build();
+            // Extract inner toggle via switch_row state directly: use ActionRow + Switch for clean access
+            drop(row);
+            let arow = plain_row(&cat.title, &sub);
+            arow.add_suffix(&sw);
+            arow.set_activatable_widget(Some(&sw));
+            cat_switches.borrow_mut().push((cat.id.clone(), sw));
+            grp.add(&arow);
+        }
+    }
+
+    if report.categories.is_empty() {
+        grp.add(&plain_row("Temizlenecek gereksiz dosya bulunamadı", "Diskiniz zaten temiz görünüyor."));
+    }
+    box_root.append(&grp);
+    let sc = gtk::ScrolledWindow::builder()
+        .child(&box_root)
+        .min_content_height(220)
+        .max_content_height(380)
+        .min_content_width(440)
+        .build();
+    dlg.set_extra_child(Some(&sc));
+
+    match &mode {
+        CleanupDialogMode::PreUpdate(_) => {
+            dlg.add_response("cancel", "İptal");
+            dlg.add_response("skip", "Temizlemeden Güncelle");
+            dlg.add_response("apply", "Seçilenleri Temizle ve Güncelle");
+            dlg.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        }
+        CleanupDialogMode::PostUpdate | CleanupDialogMode::Manual => {
+            dlg.add_response("cancel", "Atla");
+            dlg.add_response("apply", "Seçilenleri Temizle");
+            dlg.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
+        }
+    }
+
+    let mode_c = mode.clone();
+    let st_c = Rc::clone(&state);
+    let pol_c = Rc::clone(&poller);
+    dlg.connect_response(None, move |_, resp| match resp {
+        "skip" => {
+            if let CleanupDialogMode::PreUpdate(ref items) = mode_c {
+                st_c.borrow_mut().last_op_was_cleanup = false;
+                spawn_single_or_batch_update(items.clone(), &pol_c, "Güncelleniyor…");
+            }
+        }
+        "apply" => {
+            let mut cats: Vec<String> = cat_switches
+                .borrow()
+                .iter()
+                .filter(|(_, sw)| sw.is_active())
+                .map(|(id, _)| id.clone())
+                .collect();
+            let orphans: Vec<String> = orphan_checks
+                .borrow()
+                .iter()
+                .filter(|(_, cb)| cb.is_active())
+                .map(|(p, _)| p.clone())
+                .collect();
+            if !orphans.is_empty() && !cats.iter().any(|c| c == "pacman_orphans") {
+                cats.push("pacman_orphans".into());
+            } else if orphans.is_empty() {
+                cats.retain(|c| c != "pacman_orphans");
+            }
+            let settings = st_c.borrow().settings.clone();
+            let pending = match &mode_c {
+                CleanupDialogMode::PreUpdate(items) => Some(items.clone()),
+                _ => None,
+            };
+            spawn_cleanup_and_optional_update(settings, cats, orphans, pending, &st_c, &pol_c);
+        }
+        _ => {}
+    });
+    dlg.present(Some(win));
 }
 
 fn clear_box(b: &gtk::Box) {
@@ -1056,11 +1324,18 @@ fn capture_window_png(win: &adw::ApplicationWindow, out_path: &std::path::Path) 
     tex.save_to_png(out_path).map_err(|e| e.to_string())
 }
 
-fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, capture_dir: Option<PathBuf>) {
+fn build_ui(
+    app: &adw::Application,
+    smoke_test: bool,
+    mock_preview: bool,
+    capture_dir: Option<PathBuf>,
+    initial_view: Option<String>,
+) {
     if capture_dir.is_some() {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     }
     if let Some(display) = gdk::Display::default() {
+        ensure_icon_search_paths(&gtk::IconTheme::for_display(&display));
         let provider = gtk::CssProvider::new();
         provider.load_from_string(APP_CSS);
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -1098,17 +1373,23 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         initial_snap.items.first().map(|i| i.id.clone())
     };
 
+    let init_cat = match initial_view.as_deref() {
+        Some("cleanup") | Some("apps") => Category::AppsAndCleanup,
+        _ => Category::All,
+    };
+
     let state = Rc::new(RefCell::new(UiState {
         selected_id: default_sel,
         detail_hidden_by_user: false,
         settings,
         snapshot: initial_snap,
-        category: Category::All,
+        category: init_cat,
         query: String::new(),
         unchecked_ids: HashSet::new(),
         assets,
         scanning: need_initial_scan,
         applying: false,
+        last_op_was_cleanup: false,
     }));
 
     let window = adw::ApplicationWindow::builder()
@@ -1667,7 +1948,12 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         let banner = banner.clone();
         let tr_slot = Rc::clone(&trigger_refresh_slot);
 
-        Rc::new(move |rx, op_label| {
+        let app_window = window.clone();
+        let self_slot: Rc<RefCell<Option<Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>>>> =
+            Rc::new(RefCell::new(None));
+        let self_slot_ref = Rc::clone(&self_slot);
+
+        let poller_fn: Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)> = Rc::new(move |rx, op_label| {
             state.borrow_mut().applying = true;
             update_btn.set_sensitive(false);
             update_btn.set_label(op_label);
@@ -1687,6 +1973,8 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             let toast_overlay = toast_overlay.clone();
             let banner = banner.clone();
             let tr_slot = Rc::clone(&tr_slot);
+            let app_win_t = app_window.clone();
+            let self_slot_t = Rc::clone(&self_slot_ref);
 
             glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
                 progress_bar.pulse();
@@ -1744,8 +2032,52 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                                     "İşlem hata verdi veya iptal edildi — tanı raporu hazır",
                                 ));
                             }
+                            let app_win_c = app_win_t.clone();
+                            let state_post = Rc::clone(&state);
+                            let pol_post_slot = Rc::clone(&self_slot_t);
+                            let is_cleanup_run = {
+                                let mut s = state.borrow_mut();
+                                let v = s.last_op_was_cleanup;
+                                s.last_op_was_cleanup = false;
+                                v
+                            };
                             if let Some(ref tr) = *tr_slot.borrow() {
                                 tr();
+                            }
+                            if !is_cleanup_run && status != "already_up_to_date" {
+                                let settings_p = state_post.borrow().settings.clone();
+                                if matches!(
+                                    settings_p.post_update_cleanup_policy,
+                                    PostCleanupPolicy::AskWhenAvailable | PostCleanupPolicy::AlwaysAsk
+                                ) {
+                                    let (ctx, crx) = std::sync::mpsc::channel::<CleanupReport>();
+                                    std::thread::spawn(move || {
+                                        let _ = ctx.send(scan_cleanup_candidates(&settings_p));
+                                    });
+                                    let st_dlg = Rc::clone(&state_post);
+                                    let win_dlg = app_win_c.clone();
+                                    let pol_slot_dlg = Rc::clone(&pol_post_slot);
+                                    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                                        if let Ok(rep) = crx.try_recv() {
+                                            let show = !rep.categories.is_empty()
+                                                || st_dlg.borrow().settings.post_update_cleanup_policy
+                                                    == PostCleanupPolicy::AlwaysAsk;
+                                            if show {
+                                                if let Some(ref pol) = *pol_slot_dlg.borrow() {
+                                                    present_cleanup_dialog(
+                                                        &win_dlg,
+                                                        &rep,
+                                                        CleanupDialogMode::PostUpdate,
+                                                        Rc::clone(&st_dlg),
+                                                        Rc::clone(pol),
+                                                    );
+                                                }
+                                            }
+                                            return glib::ControlFlow::Break;
+                                        }
+                                        glib::ControlFlow::Continue
+                                    });
+                                }
                             }
                             return glib::ControlFlow::Break;
                         }
@@ -1764,7 +2096,9 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 }
                 glib::ControlFlow::Continue
             });
-        })
+        });
+        *self_slot.borrow_mut() = Some(Rc::clone(&poller_fn));
+        poller_fn
     };
 
     let render_detail: Rc<dyn Fn(Option<&UpdateItem>)> = {
@@ -2229,6 +2563,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                 st.category,
                 Category::Hardware
                     | Category::ThemesAndAssets
+                    | Category::AppsAndCleanup
                     | Category::Harmony
                     | Category::ProvidersCatalog
                     | Category::History
@@ -2795,6 +3130,223 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             }
 
             // ===============================================================
+            // VIEW: DISCOVERED APPS, UPSTREAM RADAR & DISK CLEANUP
+            // ===============================================================
+            if st.category == Category::AppsAndCleanup {
+                detail_outer.set_visible(false);
+                let cr = &snap.cleanup_report;
+                content_title.set_subtitle(&format!(
+                    "{} keşfedilen uygulama · {} güvenli temizlenebilir alan",
+                    snap.discovered_apps.len(),
+                    format_bytes(cr.total_safe_bytes)
+                ));
+                summary_lbl.set_label("Paket yöneticisi dışı uygulamalar, kısayol onarımı, upstream radar ve geri dönüş güvenli disk bakımı");
+                update_btn.set_sensitive(false);
+
+                let clean_grp = adw::PreferencesGroup::builder()
+                    .title("Gereksiz Dosyalar ve Disk Bakımı")
+                    .description(&format!(
+                        "Güvenli temizlenebilir: {} · Dikkatli seçim (yetim/günlük): {} · Pacman geri dönüşü için son {} sürüm korunur.",
+                        format_bytes(cr.total_safe_bytes),
+                        format_bytes(cr.total_caution_bytes),
+                        st.settings.cleanup_cache_keep_versions
+                    ))
+                    .build();
+
+                let clean_launch = gtk::Button::builder()
+                    .label("Temizlik Sihirbazını Aç")
+                    .css_classes(["suggested-action", "pill"])
+                    .valign(gtk::Align::Center)
+                    .build();
+                {
+                    let win_c = win_for_dlg.clone();
+                    let rep_c = cr.clone();
+                    let st_c = Rc::clone(&state);
+                    let pol_c = Rc::clone(&attach_poller);
+                    clean_launch.connect_clicked(move |_| {
+                        present_cleanup_dialog(
+                            &win_c,
+                            &rep_c,
+                            CleanupDialogMode::Manual,
+                            Rc::clone(&st_c),
+                            Rc::clone(&pol_c),
+                        );
+                    });
+                }
+                clean_grp.set_header_suffix(Some(&clean_launch));
+
+                if cr.categories.is_empty() {
+                    clean_grp.add(&plain_row("Disk önbellekleri temiz", "Şu an budanacak büyük önbellek veya artık dosya yok."));
+                } else {
+                    for cat in &cr.categories {
+                        let r = plain_row(
+                            &cat.title,
+                            &format!("{} · {} · {}", format_bytes(cat.reclaimable_bytes), cat.description, cat.safety_note),
+                        );
+                        r.add_suffix(&make_pill(
+                            if cat.tier == CleanupTier::Safe { "Güvenli" } else { "Seçmeli" },
+                            if cat.tier == CleanupTier::Safe { "refit-pill-patch" } else { "refit-pill-hw" },
+                        ));
+                        clean_grp.add(&r);
+                    }
+                }
+                rich_box.append(&clean_grp);
+
+                let radar_grp = adw::PreferencesGroup::builder()
+                    .title("Upstream Radar (Salt-Okunur Bilgilendirme)")
+                    .description("Dağıtım depolarının henüz almadığı yeni sürümler veya AUR Out-of-Date uyarıları. Sistem dosyalarının üzerine asla doğrudan yazılmaz.")
+                    .build();
+                if snap.upstream_advisories.is_empty() {
+                    radar_grp.add(&plain_row(
+                        "Upstream gecikmesi yok",
+                        "İzlenen uygulamalarda dağıtım deposunun gerisinde kalan sürüm görülmedi.",
+                    ));
+                } else {
+                    for adv in &snap.upstream_advisories {
+                        let r = plain_row(&format!("{} ({} → {})", adv.app_name, adv.installed_version, adv.upstream_version), &adv.note);
+                        r.add_prefix(&build_icon(&adv.icon_name, 24));
+                        r.add_suffix(&make_pill(
+                            if adv.is_prerelease { "Beta / Ön Sürüm" } else { adv.ownership.label_tr() },
+                            if adv.is_prerelease { "refit-pill-hw" } else { "refit-pill-minor" },
+                        ));
+                        radar_grp.add(&r);
+                    }
+                }
+                rich_box.append(&radar_grp);
+
+                let apps_grp = adw::PreferencesGroup::builder()
+                    .title("Keşfedilen Kurulu Uygulamalar")
+                    .description("AppImage, taşınabilir ikililer, sistem deposu ve 3. parti uygulamaların sahiplik ve yapılandırma denetimi.")
+                    .build();
+                let filtered_apps: Vec<_> = snap
+                    .discovered_apps
+                    .iter()
+                    .filter(|a| {
+                        q.is_empty()
+                            || a.name.to_lowercase().contains(&q)
+                            || a.id.to_lowercase().contains(&q)
+                            || a.provider_label.to_lowercase().contains(&q)
+                    })
+                    .collect();
+                for app in filtered_apps {
+                    let ver_txt = app.installed_version.as_deref().unwrap_or("—");
+                    let exec_txt = app.exec_path.as_deref().unwrap_or("—");
+                    let issue_txt = if app.config_issues.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n⚠ {}", app.config_issues.join(" · "))
+                    };
+                    let exp = plain_expander(
+                        &app.name,
+                        &format!("{} · Sürüm: {ver_txt} · Kanal: {}{issue_txt}", app.provider_label, app.update_channel),
+                    );
+                    exp.add_prefix(&build_icon(&app.icon_name, 28));
+                    exp.add_suffix(&make_pill(
+                        app.ownership.label_tr(),
+                        match app.ownership {
+                            OwnershipKind::AppImageManaged | OwnershipKind::StandaloneManaged => "refit-pill-minor",
+                            OwnershipKind::OrphanForeign => "refit-pill-hw",
+                            _ => "refit-pill-muted",
+                        },
+                    ));
+
+                    if !app.config_issues.is_empty() && app.ownership == OwnershipKind::AppImageManaged {
+                        let fix_btn = gtk::Button::builder()
+                            .label("Kısayolu Onar")
+                            .css_classes(["suggested-action", "pill"])
+                            .valign(gtk::Align::Center)
+                            .build();
+                        let aid = app.id.clone();
+                        let toast_c = toast_h.clone();
+                        let tr_c = Rc::clone(&tr_slot_r);
+                        fix_btn.connect_clicked(move |_| {
+                            match repair_app_desktop_entries(&aid) {
+                                Ok(msg) => {
+                                    toast_c.add_toast(adw::Toast::new(&msg));
+                                    if let Some(ref tr) = *tr_c.borrow() {
+                                        tr();
+                                    }
+                                }
+                                Err(e) => {
+                                    toast_c.add_toast(adw::Toast::new(&format!("Onarılamadı: {e}")));
+                                }
+                            }
+                        });
+                        exp.add_suffix(&fix_btn);
+                    }
+
+                    if matches!(app.ownership, OwnershipKind::AppImageManaged | OwnershipKind::StandaloneManaged | OwnershipKind::OrphanForeign) {
+                        let bind_btn = gtk::Button::builder()
+                            .label("Kaynak Bağla")
+                            .css_classes(["flat", "pill"])
+                            .valign(gtk::Align::Center)
+                            .build();
+                        let aid = app.id.clone();
+                        let aname = app.name.clone();
+                        let cur_url = app.upstream_url.clone().unwrap_or_default();
+                        let win_c = win_for_dlg.clone();
+                        let st_c = Rc::clone(&state);
+                        let tr_c = Rc::clone(&tr_slot_r);
+                        let toast_c = toast_h.clone();
+                        bind_btn.connect_clicked(move |_| {
+                            let dlg = adw::AlertDialog::builder()
+                                .heading(&format!("{aname} — Upstream Kaynak URL"))
+                                .body("GitHub/GitLab depo URL'sini girin (ör. https://github.com/sahip/depo):")
+                                .build();
+                            let entry = gtk::Entry::builder()
+                                .text(&cur_url)
+                                .placeholder_text("https://github.com/owner/repo")
+                                .build();
+                            dlg.set_extra_child(Some(&entry));
+                            dlg.add_response("cancel", "İptal");
+                            dlg.add_response("save", "Kaydet");
+                            dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                            let aid_i = aid.clone();
+                            let st_i = Rc::clone(&st_c);
+                            let tr_i = Rc::clone(&tr_c);
+                            let toast_i = toast_c.clone();
+                            dlg.connect_response(None, move |_, resp| {
+                                if resp == "save" {
+                                    let val = entry.text().trim().to_string();
+                                    {
+                                        let mut s = st_i.borrow_mut();
+                                        if val.is_empty() {
+                                            s.settings.custom_app_sources.remove(&aid_i);
+                                        } else {
+                                            s.settings.custom_app_sources.insert(aid_i.clone(), val);
+                                        }
+                                        let _ = s.settings.save();
+                                    }
+                                    toast_i.add_toast(adw::Toast::new("Kaynak URL kaydedildi"));
+                                    if let Some(ref tr) = *tr_i.borrow() {
+                                        tr();
+                                    }
+                                }
+                            });
+                            dlg.present(Some(&win_c));
+                        });
+                        exp.add_suffix(&bind_btn);
+                    }
+
+                    exp.add_row(&plain_row("Uygulama Kimliği", &app.id));
+                    exp.add_row(&plain_row("Çalıştırma Yolu", exec_txt));
+                    exp.add_row(&plain_row(
+                        "Upstream Kaynağı",
+                        app.upstream_url.as_deref().unwrap_or("Bağlı değil"),
+                    ));
+                    if !app.desktop_files.is_empty() {
+                        exp.add_row(&plain_row("Masaüstü Dosyaları", &app.desktop_files.join(", ")));
+                    }
+                    apps_grp.add(&exp);
+                }
+                rich_box.append(&apps_grp);
+
+                list_stack.set_visible_child_name("rich");
+                render_detail(None);
+                return;
+            }
+
+            // ===============================================================
             // VIEW: 28-RULE MULTI-LAYER SYSTEM HARMONY (2,400+ SCENARIOS)
             // ===============================================================
             if st.category == Category::Harmony {
@@ -2986,8 +3538,107 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                     en_cnt,
                     snap.provider_catalog.len()
                 ));
-                summary_lbl.set_label("Yalnızca bilgisayarınızda kurulu kaynaklar taranır; her birini ayrı ayrı açıp kapatabilirsiniz");
+                summary_lbl.set_label("Yalnızca bilgisayarınızda kurulu kaynaklar taranır; temizlik ve keşif politikalarını buradan yönetebilirsiniz");
                 update_btn.set_sensitive(false);
+
+                // 0. Cleanup & Discovery Policy Controls
+                let pol_grp = adw::PreferencesGroup::builder()
+                    .title("Temizlik ve Derin Keşif Politikaları")
+                    .description("Güncelleme öncesi/sonrası temizlik soruları, geri dönüş güvenliği ve upstream radar ayarları.")
+                    .build();
+
+                let pre_opts = gtk::StringList::new(&[
+                    "Eşik aşılınca veya disk azalınca sor (Önerilen)",
+                    "Her güncelleme öncesi sor",
+                    "Asla sorma",
+                ]);
+                let pre_row = adw::ComboRow::builder()
+                    .title("Güncelleme Öncesi Temizlik")
+                    .subtitle("Büyük önbellek biriktiğinde güncelleme başlamadan önce temizlik sorar")
+                    .model(&pre_opts)
+                    .selected(match st.settings.pre_update_cleanup_policy {
+                        CleanupPolicy::WhenThresholdOrLowSpace => 0,
+                        CleanupPolicy::AlwaysAsk => 1,
+                        CleanupPolicy::Never => 2,
+                    })
+                    .build();
+                {
+                    let st_c = Rc::clone(&state);
+                    pre_row.connect_selected_notify(move |r| {
+                        let pol = match r.selected() {
+                            1 => CleanupPolicy::AlwaysAsk,
+                            2 => CleanupPolicy::Never,
+                            _ => CleanupPolicy::WhenThresholdOrLowSpace,
+                        };
+                        let mut s = st_c.borrow_mut();
+                        s.settings.pre_update_cleanup_policy = pol;
+                        let _ = s.settings.save();
+                    });
+                }
+                pol_grp.add(&pre_row);
+
+                let post_opts = gtk::StringList::new(&[
+                    "Temizlenecek öğe varsa sor (Önerilen)",
+                    "Her güncelleme sonrası sor",
+                    "Yalnızca güvenli kullanıcı artıklarını otomatik temizle",
+                    "Asla sorma",
+                ]);
+                let post_row = adw::ComboRow::builder()
+                    .title("Güncelleme Sonrası Temizlik")
+                    .subtitle("Güncelleme tamamlandığında yeni oluşan eski sürümleri/artıkları denetler")
+                    .model(&post_opts)
+                    .selected(match st.settings.post_update_cleanup_policy {
+                        PostCleanupPolicy::AskWhenAvailable => 0,
+                        PostCleanupPolicy::AlwaysAsk => 1,
+                        PostCleanupPolicy::AutoSafeOnly => 2,
+                        PostCleanupPolicy::Never => 3,
+                    })
+                    .build();
+                {
+                    let st_c = Rc::clone(&state);
+                    post_row.connect_selected_notify(move |r| {
+                        let pol = match r.selected() {
+                            1 => PostCleanupPolicy::AlwaysAsk,
+                            2 => PostCleanupPolicy::AutoSafeOnly,
+                            3 => PostCleanupPolicy::Never,
+                            _ => PostCleanupPolicy::AskWhenAvailable,
+                        };
+                        let mut s = st_c.borrow_mut();
+                        s.settings.post_update_cleanup_policy = pol;
+                        let _ = s.settings.save();
+                    });
+                }
+                pol_grp.add(&post_row);
+
+                let add_policy_switch = |title: &str, sub: &str, val: bool, on_toggle: Box<dyn Fn(&mut RefitSettings, bool)>| {
+                    let row = plain_switch(title, sub, val);
+                    let st_c = Rc::clone(&state);
+                    row.connect_active_notify(move |r| {
+                        let mut s = st_c.borrow_mut();
+                        on_toggle(&mut s.settings, r.is_active());
+                        let _ = s.settings.save();
+                    });
+                    pol_grp.add(&row);
+                };
+                add_policy_switch(
+                    "AUR Geliştirme (-git / VCS) Paketlerini Tara",
+                    "paru/yay --devel ile -git paketlerindeki yeni commit'leri denetler",
+                    st.settings.check_aur_devel,
+                    Box::new(|s, v| s.check_aur_devel = v),
+                );
+                add_policy_switch(
+                    "GNOME Shell Uzantılarını Tara",
+                    "extensions.gnome.org üzerinden kurulu uzantı güncellemelerini denetler",
+                    st.settings.check_gnome_extensions,
+                    Box::new(|s, v| s.check_gnome_extensions = v),
+                );
+                add_policy_switch(
+                    "Upstream Radar'da Beta / Ön Sürümleri Göster",
+                    "Heroic 3.0 Beta gibi kararlı olmayan sürümleri salt-okunur bilgi olarak listeler",
+                    st.settings.include_prereleases,
+                    Box::new(|s, v| s.include_prereleases = v),
+                );
+                rich_box.append(&pol_grp);
 
                 let groups = [
                     ProviderKind::OsSystem,
@@ -3029,7 +3680,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
 
                         for p in grp_items {
                             let loc_txt = p.location.as_deref().unwrap_or("Otomatik algılandı");
-                            let exp = plain_expander(&p.name, &format!("{} · {}", p.description, loc_txt));
+                            let exp = plain_expander(&p.name, &format!("{} · {} · {}", p.capability.label_tr(), p.description, loc_txt));
                             exp.add_suffix(&make_pill(
                                 if p.enabled { "Etkin" } else { "Duraklatıldı" },
                                 if p.enabled { "refit-pill-patch" } else { "refit-pill-muted" },
@@ -3757,13 +4408,15 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
         let state = Rc::clone(&state);
         let toast_overlay = toast_overlay.clone();
         let poller = Rc::clone(&attach_stream_poller);
+        let win_u = window.clone();
         update_btn.connect_clicked(move |_| {
-            let selected: Vec<UpdateItem> = {
+            let (selected, pre_policy, cleanup_rep) = {
                 let st = state.borrow();
                 if st.applying {
                     return;
                 }
-                st.snapshot
+                let items: Vec<UpdateItem> = st
+                    .snapshot
                     .items
                     .iter()
                     .filter(|i| {
@@ -3776,13 +4429,30 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
                         cat_ok && !i.held && !st.unchecked_ids.contains(&i.id)
                     })
                     .cloned()
-                    .collect()
+                    .collect();
+                (items, st.settings.pre_update_cleanup_policy, st.snapshot.cleanup_report.clone())
             };
             if selected.is_empty() {
                 toast_overlay.add_toast(adw::Toast::new("Güncellenecek seçili öğe yok"));
                 return;
             }
-            spawn_single_or_batch_update(selected, &poller, "Güncelleniyor…");
+            let ask_pre = match pre_policy {
+                CleanupPolicy::AlwaysAsk => !cleanup_rep.categories.is_empty(),
+                CleanupPolicy::WhenThresholdOrLowSpace => cleanup_rep.recommends_pre_cleanup && !cleanup_rep.categories.is_empty(),
+                CleanupPolicy::Never => false,
+            };
+            if ask_pre {
+                present_cleanup_dialog(
+                    &win_u,
+                    &cleanup_rep,
+                    CleanupDialogMode::PreUpdate(selected),
+                    Rc::clone(&state),
+                    Rc::clone(&poller),
+                );
+            } else {
+                state.borrow_mut().last_op_was_cleanup = false;
+                spawn_single_or_batch_update(selected, &poller, "Güncelleniyor…");
+            }
         });
     }
 
@@ -3954,6 +4624,7 @@ fn build_ui(app: &adw::Application, smoke_test: bool, mock_preview: bool, captur
             for cat in [
                 Category::Hardware,
                 Category::ThemesAndAssets,
+                Category::AppsAndCleanup,
                 Category::Harmony,
                 Category::ProvidersCatalog,
                 Category::History,
@@ -3988,6 +4659,10 @@ fn main() -> glib::ExitCode {
         .windows(2)
         .find(|w| w[0] == "--capture-screenshots")
         .map(|w| PathBuf::from(&w[1]));
+    let initial_view = args
+        .windows(2)
+        .find(|w| w[0] == "--view")
+        .map(|w| w[1].clone());
 
     let flags = if args.iter().any(|a| a == "--non-unique") || capture_dir.is_some() {
         gio::ApplicationFlags::NON_UNIQUE
@@ -3998,6 +4673,6 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(flags)
         .build();
-    app.connect_activate(move |app| build_ui(app, smoke_test, mock_preview, capture_dir.clone()));
+    app.connect_activate(move |app| build_ui(app, smoke_test, mock_preview, capture_dir.clone(), initial_view.clone()));
     app.run_with_args::<&str>(&[])
 }

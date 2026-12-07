@@ -768,10 +768,10 @@ fn scan_flatpak_updates(bin: &Path) -> Result<Vec<RawCandidate>, String> {
 }
 
 pub fn is_os_managed_node_pkg(pkg_name: &str, location_hint: Option<&str>) -> bool {
-    if let Some(loc) = location_hint {
-        if loc.starts_with("/usr/lib/") || loc.starts_with("/lib/") {
-            return true;
-        }
+    if let Some(loc) = location_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        // Trust npm's reported location directly: user prefixes (e.g. ~/.npm-global/...)
+        // must NOT be hidden even if a separate OS-managed copy exists in /usr/lib/node_modules/.
+        return loc.starts_with("/usr/lib/") || loc.starts_with("/lib/");
     }
     let sys_pkg_dir = Path::new("/usr/lib/node_modules").join(pkg_name);
     if sys_pkg_dir.exists() {
@@ -1153,11 +1153,11 @@ fn scan_cargo_global(cargo_bin: &Path) -> Vec<RawCandidate> {
     };
     let installed = parse_cargo_crates2_json(&txt);
     let mut out = Vec::new();
-    for (crate_name, cur_ver) in installed.into_iter().take(20) {
+    for (crate_name, cur_ver) in installed.into_iter().take(60) {
         if let Ok(res) = run_low_prio_bounded(cargo_bin, &["search", &crate_name, "--limit", "1"], None, 6) {
             if res.status.success() {
                 if let Some(latest) = parse_cargo_search_version(&String::from_utf8_lossy(&res.stdout), &crate_name) {
-                    if latest != cur_ver {
+                    if crate::antigravity::is_newer_semver(&cur_ver, &latest) {
                         out.push(RawCandidate::new(
                             "cargo",
                             "developer",
@@ -1171,6 +1171,466 @@ fn scan_cargo_global(cargo_bin: &Path) -> Vec<RawCandidate> {
                         ));
                     }
                 }
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_uv_tool_list(stdout: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('-') || line.starts_with("No tools") {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if let (Some(name), Some(ver_tok)) = (parts.next(), parts.next()) {
+            let ver = ver_tok.trim_start_matches('v').trim();
+            if !name.is_empty() && ver.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                out.push((name.to_string(), ver.to_string()));
+            }
+        }
+    }
+    out
+}
+
+fn fetch_pypi_latest_version(curl: &Path, pkg: &str) -> Option<String> {
+    let url = format!("https://pypi.org/pypi/{pkg}/json");
+    let out = run_low_prio_bounded(
+        curl,
+        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "5", &url],
+        None,
+        6,
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    val.get("info")
+        .and_then(|i| i.get("version"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+fn scan_uv_tools(uv_bin: &Path) -> Result<Vec<RawCandidate>, String> {
+    let out = run_low_prio_bounded(uv_bin, &["tool", "list"], None, 8).map_err(|e| format!("uv: {e}"))?;
+    if !out.status.success() {
+        return Err(format_cmd_error("uv", &out));
+    }
+    let tools = parse_uv_tool_list(&String::from_utf8_lossy(&out.stdout));
+    if tools.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(curl) = find_in_path("curl") else {
+        return Ok(Vec::new());
+    };
+    let mut cands = Vec::new();
+    for (pkg, cur_ver) in tools.into_iter().take(40) {
+        if let Some(latest) = fetch_pypi_latest_version(&curl, &pkg) {
+            if crate::antigravity::is_newer_semver(&cur_ver, &latest) {
+                cands.push(RawCandidate::new(
+                    "uv",
+                    "developer",
+                    Some("python".into()),
+                    pkg,
+                    "uv izole Python CLI aracı",
+                    cur_ver,
+                    latest,
+                    0,
+                    true,
+                ));
+            }
+        }
+    }
+    Ok(cands)
+}
+
+fn scan_pipx_tools(pipx_bin: &Path) -> Result<Vec<RawCandidate>, String> {
+    let out = run_low_prio_bounded(pipx_bin, &["list", "--json"], None, 8).map_err(|e| format!("pipx: {e}"))?;
+    if !out.status.success() {
+        return Err(format_cmd_error("pipx", &out));
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return Ok(Vec::new());
+    };
+    let Some(venvs) = val.get("venvs").and_then(|v| v.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let Some(curl) = find_in_path("curl") else {
+        return Ok(Vec::new());
+    };
+    let mut cands = Vec::new();
+    for (name, info) in venvs.iter().take(40) {
+        let cur_ver = info
+            .get("metadata")
+            .and_then(|m| m.get("main_package"))
+            .and_then(|p| p.get("package_version"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if cur_ver.is_empty() {
+            continue;
+        }
+        if let Some(latest) = fetch_pypi_latest_version(&curl, name) {
+            if crate::antigravity::is_newer_semver(cur_ver, &latest) {
+                cands.push(RawCandidate::new(
+                    "pipx",
+                    "developer",
+                    Some("python".into()),
+                    name.clone(),
+                    "pipx Python CLI uygulaması",
+                    cur_ver,
+                    latest,
+                    0,
+                    true,
+                ));
+            }
+        }
+    }
+    Ok(cands)
+}
+
+pub fn parse_dotnet_tool_list(stdout: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("Package Id") || line.starts_with("---") {
+            continue;
+        }
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 2 && cols[1].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            out.push((cols[0].to_string(), cols[1].to_string()));
+        }
+    }
+    out
+}
+
+fn scan_dotnet_global(dotnet_bin: &Path) -> Result<Vec<RawCandidate>, String> {
+    let out = run_low_prio_bounded(dotnet_bin, &["tool", "list", "-g"], None, 8).map_err(|e| format!("dotnet: {e}"))?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    let tools = parse_dotnet_tool_list(&String::from_utf8_lossy(&out.stdout));
+    if tools.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(curl) = find_in_path("curl") else {
+        return Ok(Vec::new());
+    };
+    let mut cands = Vec::new();
+    for (id, cur_ver) in tools.into_iter().take(30) {
+        let url = format!("https://api.nuget.org/v3-flatcontainer/{}/index.json", id.to_ascii_lowercase());
+        if let Ok(res) = run_low_prio_bounded(&curl, &["-fsSL", "--max-time", "5", &url], None, 6) {
+            if res.status.success() {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout) {
+                    if let Some(latest) = val
+                        .get("versions")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str())
+                                .filter(|s| !s.contains('-'))
+                                .last()
+                        })
+                    {
+                        if crate::antigravity::is_newer_semver(&cur_ver, latest) {
+                            cands.push(RawCandidate::new(
+                                "dotnet",
+                                "developer",
+                                Some("dotnet".into()),
+                                id,
+                                ".NET global CLI aracı",
+                                cur_ver,
+                                latest,
+                                0,
+                                true,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(cands)
+}
+
+/// Read-only Widevine CDM version check (never invokes mutating `helium-widevine-update` during scan!).
+fn scan_widevine_readonly() -> Vec<RawCandidate> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut manifest_paths = vec![
+        home.join(".local/lib/WidevineCdm/manifest.json"),
+        home.join(".local/share/helium-widevine/WidevineCdm/manifest.json"),
+        PathBuf::from("/opt/helium-browser-bin/WidevineCdm/manifest.json"),
+    ];
+    if let Ok(rd) = fs::read_dir(home.join(".config/net.imput.helium/WidevineCdm")) {
+        for e in rd.flatten() {
+            manifest_paths.push(e.path().join("_platform_specific/linux_x64/manifest.json"));
+            manifest_paths.push(e.path().join("manifest.json"));
+        }
+    }
+
+    let mut installed_ver: Option<String> = None;
+    for mp in manifest_paths {
+        if let Ok(txt) = fs::read_to_string(&mp) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
+                if let Some(v) = val.get("version").and_then(|x| x.as_str()) {
+                    installed_ver = Some(v.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    let Some(cur_ver) = installed_ver else {
+        return Vec::new();
+    };
+    let Some(curl) = find_in_path("curl") else {
+        return Vec::new();
+    };
+    let Ok(res) = run_low_prio_bounded(
+        &curl,
+        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "5", "https://dl.google.com/widevine-cdm/versions.txt"],
+        None,
+        6,
+    ) else {
+        return Vec::new();
+    };
+    if !res.status.success() {
+        return Vec::new();
+    }
+    let latest = String::from_utf8_lossy(&res.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .last()
+        .unwrap_or("")
+        .to_string();
+    if !latest.is_empty() && crate::antigravity::is_newer_semver(&cur_ver, &latest) {
+        let mut c = RawCandidate::new(
+            "widevine",
+            "application",
+            Some("widevine".into()),
+            "widevine-cdm",
+            "Tarayıcı Widevine CDM DRM bileşeni",
+            cur_ver,
+            latest,
+            0,
+            true,
+        );
+        c.preferred_name = Some("Widevine CDM".to_string());
+        return vec![c];
+    }
+    Vec::new()
+}
+
+pub fn parse_gnome_extensions_update_info(
+    json_body: &str,
+    installed_meta: &HashMap<String, (String, String)>,
+) -> Vec<RawCandidate> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_body) else {
+        return Vec::new();
+    };
+    let Some(obj) = val.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (uuid, action) in obj {
+        if action.as_str() != Some("upgrade") {
+            continue;
+        }
+        let (name, cur_ver) = installed_meta
+            .get(uuid)
+            .cloned()
+            .unwrap_or_else(|| (uuid.clone(), "installed".to_string()));
+        let mut c = RawCandidate::new(
+            "gnome-extensions",
+            "application",
+            Some("gnome-shell".into()),
+            uuid.clone(),
+            "GNOME Shell uzantısı (extensions.gnome.org)",
+            cur_ver,
+            "yeni sürüm",
+            0,
+            true,
+        );
+        c.preferred_name = Some(name);
+        out.push(c);
+    }
+    out
+}
+
+fn percent_encode_query_val(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn scan_gnome_extensions() -> Result<Vec<RawCandidate>, String> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Ok(Vec::new());
+    };
+    let ext_dir = home.join(".local/share/gnome-shell/extensions");
+    if !ext_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let shell_bin = find_in_path("gnome-shell");
+    let shell_ver = shell_bin
+        .and_then(|b| run_low_prio_bounded(&b, &["--version"], None, 3).ok())
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .last()
+                .map(|s| s.split('.').next().unwrap_or(s).to_string())
+        })
+        .unwrap_or_else(|| "49".to_string());
+
+    let mut installed_payload = serde_json::Map::new();
+    let mut meta_map: HashMap<String, (String, String)> = HashMap::new();
+
+    if let Ok(rd) = fs::read_dir(&ext_dir) {
+        for entry in rd.flatten() {
+            let mf = entry.path().join("metadata.json");
+            let Ok(txt) = fs::read_to_string(&mf) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                continue;
+            };
+            let Some(uuid) = val.get("uuid").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if uuid.ends_with("@local") {
+                continue;
+            }
+            let Some(ver_num) = val.get("version").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let name = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(uuid)
+                .to_string();
+            let ver_display = val
+                .get("version-name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("v{ver_num}"));
+            meta_map.insert(uuid.to_string(), (name, ver_display));
+            installed_payload.insert(uuid.to_string(), serde_json::json!({ "version": ver_num }));
+        }
+    }
+
+    if installed_payload.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(curl) = find_in_path("curl") else {
+        return Ok(Vec::new());
+    };
+    let json_str = serde_json::to_string(&serde_json::Value::Object(installed_payload)).unwrap_or_default();
+    let url = format!(
+        "https://extensions.gnome.org/update-info/?shell_version={}",
+        percent_encode_query_val(&shell_ver)
+    );
+    let out = run_low_prio_bounded(
+        &curl,
+        &[
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "6",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            &json_str,
+            &url,
+        ],
+        None,
+        8,
+    )
+    .map_err(|e| format!("gnome-extensions: {e}"))?;
+    if !out.status.success() {
+        return Err(format_cmd_error("gnome-extensions", &out));
+    }
+    Ok(parse_gnome_extensions_update_info(
+        &String::from_utf8_lossy(&out.stdout),
+        &meta_map,
+    ))
+}
+
+fn scan_aur_out_of_date() -> Vec<(String, String, String)> {
+    let Some(pac) = find_in_path("pacman") else {
+        return Vec::new();
+    };
+    let Some(curl) = find_in_path("curl") else {
+        return Vec::new();
+    };
+    let Ok(qm) = run_low_prio_bounded(&pac, &["-Qm"], None, 4) else {
+        return Vec::new();
+    };
+    if !qm.status.success() {
+        return Vec::new();
+    }
+    let mut local_pkgs = Vec::new();
+    for line in String::from_utf8_lossy(&qm.stdout).lines() {
+        let mut p = line.split_whitespace();
+        if let (Some(name), Some(ver)) = (p.next(), p.next()) {
+            local_pkgs.push((name.to_string(), ver.to_string()));
+        }
+    }
+    if local_pkgs.is_empty() {
+        return Vec::new();
+    }
+    let query: String = local_pkgs
+        .iter()
+        .take(50)
+        .map(|(n, _)| format!("arg[]={}", percent_encode_query_val(n)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let url = format!("https://aur.archlinux.org/rpc/v5/info?{query}");
+    let Ok(res) = run_low_prio_bounded(
+        &curl,
+        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "6", &url],
+        None,
+        7,
+    ) else {
+        return Vec::new();
+    };
+    if !res.status.success() {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout) else {
+        return Vec::new();
+    };
+    let mut aur_map: HashMap<String, (String, bool)> = HashMap::new();
+    if let Some(arr) = val.get("results").and_then(|r| r.as_array()) {
+        for r in arr {
+            if let (Some(n), Some(v)) = (
+                r.get("Name").and_then(|x| x.as_str()),
+                r.get("Version").and_then(|x| x.as_str()),
+            ) {
+                let ood = r.get("OutOfDate").is_some_and(|x| !x.is_null());
+                aur_map.insert(n.to_string(), (v.to_string(), ood));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (name, cur) in local_pkgs {
+        if let Some((aur_v, ood)) = aur_map.get(&name) {
+            if *ood {
+                out.push((name, cur, aur_v.clone()));
             }
         }
     }
@@ -1523,6 +1983,7 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     }
 
     // 2. AUR (deduplicated: first enabled of paru / yay / pikaur)
+    let check_aur_devel = settings.check_aur_devel;
     for aur_name in ["paru", "yay", "pikaur"] {
         if is_active(aur_name) {
             if let Some(bin) = find_in_path(aur_name) {
@@ -1530,13 +1991,26 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                     let out = run_low_prio_bounded(&bin, &["-Qua"], None, 18)
                         .map_err(|e| format!("{aur_name}: {e}"))?;
                     // Arch AUR helpers exit 1 with empty stderr when 0 AUR updates exist.
-                    if out.status.code() == Some(0)
+                    let mut combined = if out.status.code() == Some(0)
                         || (out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).trim().is_empty())
                     {
-                        Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), aur_name))
+                        parse_pacman_like(&String::from_utf8_lossy(&out.stdout), aur_name)
                     } else {
-                        Err(format_cmd_error(aur_name, &out))
+                        return Err(format_cmd_error(aur_name, &out));
+                    };
+                    if check_aur_devel && matches!(aur_name, "paru" | "yay") {
+                        if let Ok(devel_out) = run_low_prio_bounded(&bin, &["-Qua", "--devel"], None, 20) {
+                            if devel_out.status.code() == Some(0) {
+                                let mut seen: HashSet<String> = combined.iter().map(|c| c.raw_name.clone()).collect();
+                                for d in parse_pacman_like(&String::from_utf8_lossy(&devel_out.stdout), aur_name) {
+                                    if seen.insert(d.raw_name.clone()) {
+                                        combined.push(d);
+                                    }
+                                }
+                            }
+                        }
                     }
+                    Ok(combined)
                 }));
                 break;
             }
@@ -1767,12 +2241,37 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         tasks.push_back(Box::new(scan_antigravity_updates));
     }
 
+    // 4c. Python (uv, pipx), .NET (dotnet), Widevine CDM (read-only), and GNOME Shell Extensions
+    if is_active("uv") {
+        if let Some(bin) = find_user_tool("uv") {
+            tasks.push_back(Box::new(move || scan_uv_tools(&bin)));
+        }
+    }
+    if is_active("pipx") {
+        if let Some(bin) = find_user_tool("pipx") {
+            tasks.push_back(Box::new(move || scan_pipx_tools(&bin)));
+        }
+    }
+    if is_active("dotnet") {
+        if let Some(bin) = find_user_tool("dotnet") {
+            tasks.push_back(Box::new(move || scan_dotnet_global(&bin)));
+        }
+    }
+    if is_active("widevine") {
+        tasks.push_back(Box::new(|| Ok(scan_widevine_readonly())));
+    }
+    if is_active("gnome-extensions") && settings.check_gnome_extensions {
+        tasks.push_back(Box::new(scan_gnome_extensions));
+    }
+
     // Execute provider tasks via bounded worker pool + run Hardware & Harmony audits in parallel!
     let queue = Mutex::new(tasks);
     let raw_all = Mutex::new(Vec::<RawCandidate>::new());
     let errors = Mutex::new(Vec::<String>::new());
     let hw_slot = Mutex::new(None);
     let harmony_slot = Mutex::new(None);
+    let cleanup_slot = Mutex::new(None);
+    let discovery_slot = Mutex::new(None);
 
     let worker_count = settings.max_parallel_workers.clamp(1, 8);
     let q_ref = &queue;
@@ -1780,6 +2279,10 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     let err_ref = &errors;
     let hw_ref = &hw_slot;
     let harm_ref = &harmony_slot;
+    let clean_ref = &cleanup_slot;
+    let disc_ref = &discovery_slot;
+    let icon_ref = &icon_resolver;
+    let has_aur = is_active("paru") || is_active("yay") || is_active("pikaur");
 
     std::thread::scope(|scope| {
         scope.spawn(move || {
@@ -1787,6 +2290,13 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         });
         scope.spawn(move || {
             *harm_ref.lock().unwrap() = Some(run_system_harmony_audit(settings));
+        });
+        scope.spawn(move || {
+            *clean_ref.lock().unwrap() = Some(crate::cleanup::scan_cleanup_candidates(settings));
+        });
+        scope.spawn(move || {
+            let aur_ood = if has_aur { scan_aur_out_of_date() } else { Vec::new() };
+            *disc_ref.lock().unwrap() = Some(crate::discovery::discover_apps_and_radar(settings, &aur_ood, icon_ref));
         });
 
         for _ in 0..worker_count {
@@ -1804,6 +2314,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     });
 
     let mut raw_vec = raw_all.into_inner().unwrap();
+    let (discovered_apps, upstream_advisories, appimage_cands) = discovery_slot
+        .into_inner()
+        .unwrap()
+        .unwrap_or_default();
+    raw_vec.extend(appimage_cands);
 
     // Active Desktop Icon, Cursor, GTK/Shell Theme & Font inspection (referencing pending OS updates too!)
     let os_pending_names: HashSet<String> = raw_vec.iter().map(|c| c.raw_name.clone()).collect();
@@ -1904,6 +2419,9 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         active_themes,
         hardware_audit: hw_slot.into_inner().unwrap().unwrap_or_default(),
         harmony_report: harmony_slot.into_inner().unwrap().unwrap_or_default(),
+        discovered_apps,
+        upstream_advisories,
+        cleanup_report: cleanup_slot.into_inner().unwrap().unwrap_or_default(),
     }
 }
 
@@ -1955,6 +2473,42 @@ mod tests {
         let parsed = parse_node_outdated_json(mixed, "npm");
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].raw_name, "typescript");
+
+        // User-prefix location must NEVER be hidden even if a separate system copy exists
+        assert!(!is_os_managed_node_pkg(
+            "@google/gemini-cli",
+            Some("/home/mo4tal/.npm-global/lib/node_modules/@google/gemini-cli")
+        ));
+        assert!(is_os_managed_node_pkg(
+            "@google/gemini-cli",
+            Some("/usr/lib/node_modules/@google/gemini-cli")
+        ));
+    }
+
+    #[test]
+    fn uv_dotnet_and_gnome_extension_parsers_work() {
+        let uv_out = "ruff v0.8.0\nblack v24.10.0\n- extra\n";
+        assert_eq!(
+            parse_uv_tool_list(uv_out),
+            vec![
+                ("ruff".to_string(), "0.8.0".to_string()),
+                ("black".to_string(), "24.10.0".to_string()),
+            ]
+        );
+
+        let dn_out = "Package Id      Version      Commands\n-------------------------------------\ndotnet-ef       8.0.10       dotnet-ef\n";
+        assert_eq!(
+            parse_dotnet_tool_list(dn_out),
+            vec![("dotnet-ef".to_string(), "8.0.10".to_string())]
+        );
+
+        let mut meta = HashMap::new();
+        meta.insert("blur-my-shell@aunetx".to_string(), ("Blur my Shell".to_string(), "v78".to_string()));
+        let ego_json = r#"{"blur-my-shell@aunetx":"upgrade","caffeine@patapon.info":"none"}"#;
+        let parsed = parse_gnome_extensions_update_info(ego_json, &meta);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].provider, "gnome-extensions");
+        assert_eq!(parsed[0].preferred_name.as_deref(), Some("Blur my Shell"));
     }
 
     #[test]

@@ -157,6 +157,11 @@ assertEq(
 );
 assertEq(parseSnapdJson('{"result":[{"name":"code","version":"1.99","download-size":90000}]}')[0].downloadBytes, 90000, 'snapd json parser');
 assertEq(parseNodeOutdatedJson('{"typescript":{"current":"5.7.0","latest":"5.8.0"}}', 'npm')[0].rawName, 'typescript', 'npm parser');
+assertEq(
+    parseNodeOutdatedJson('{"@google/gemini-cli":{"current":"0.71.1","latest":"0.72.1","location":"/home/mo4tal/.npm-global/lib/node_modules/@google/gemini-cli"}}', 'npm').length,
+    1,
+    'npm user-prefix package not hidden when location is user home'
+);
 assertEq(parseNodeOutdatedJson('{"error":{"code":"ENOTFOUND","summary":"network down"}}', 'npm').length, 0, 'npm error json ignored');
 assertEq(parseBrewOutdatedJson('{"formulae":[{"name":"ripgrep","installed_versions":["14.1"],"current_version":"14.2"}]}')[0].rawName, 'ripgrep', 'brew parser');
 assertEq(parseRustupCheck('stable-x86_64-unknown-linux-gnu - Update available : 1.90.0 -> 1.91.0\n')[0].newVersion, '1.91.0', 'rustup parser');
