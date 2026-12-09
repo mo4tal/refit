@@ -29,23 +29,6 @@ export function createBox(params = {}) {
 }
 
 /**
- * Checks whether the user prefers reduced motion (GNOME 46-51).
- * @returns {boolean}
- */
-export function prefersReducedMotion() {
-    try {
-        const settings = St.Settings.get();
-        if ('reduced_motion' in settings && settings.reduced_motion)
-            return true;
-        if ('enable_animations' in settings && !settings.enable_animations)
-            return true;
-    } catch {
-        // Fallback safely if St.Settings is unavailable in headless tests
-    }
-    return false;
-}
-
-/**
  * Formats a byte count into compact human-readable binary units.
  * @param {number} bytes
  * @returns {string}

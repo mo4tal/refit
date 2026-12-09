@@ -1,31 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // GJS Unit Test Suite for Refit Core Logic (`gjs -m tests/test_core.js`)
 
+import GLib from 'gi://GLib';
+
 import { resolveDisplayName, diffVersions } from '../extension/lib/naming.js';
 import {
     buildNotificationKey,
     classifyUrgency,
     evaluateNotification,
+    formatFinishedNotification,
     resolveNotificationUrgency,
 } from '../extension/lib/urgency.js';
+import { resolveTerminalFlag } from '../extension/lib/updater.js';
 import { evaluateBootGate } from '../extension/lib/bootGate.js';
 import {
     parsePacmanLike,
-    parseAptUpgradable,
-    parseDnf5Json,
-    parseDnfCheckUpgrade,
-    parseZypperXml,
     parseFlatpakInstalled,
     parseFlatpakUpdates,
     parseHumanSizeBytes,
-    parseSnapdJson,
-    parseNodeOutdatedJson,
-    parseBrewOutdatedJson,
-    parseRustupCheck,
-    parseXbpsUpdates,
-    parseApkUpdates,
-    parseDnf4CheckUpgrade,
-    parseMiseOutdatedJson,
 } from '../extension/lib/providers.js';
 
 let passed = 0;
@@ -106,7 +98,7 @@ assertEq(resolveNotificationUrgency('critical', gnomeUrgency), gnomeUrgency.CRIT
 assertEq(resolveNotificationUrgency('', gnomeUrgency), gnomeUrgency.NORMAL, 'empty urgency falls back to NORMAL');
 assertEq(resolveNotificationUrgency('unknown', gnomeUrgency), gnomeUrgency.NORMAL, 'unknown urgency falls back to NORMAL');
 assertEq(resolveNotificationUrgency('high', { LOW: 0, NORMAL: 1, HIGH: 2 }), 2, 'high falls back to HIGH if CRITICAL absent');
-assertEq(buildNotificationKey({ shouldNotify: true, reason: 'threshold', total: 12, hardwareCount: 0 }, 'high'), 'threshold:12:0:high', 'notification dedup key includes urgency');
+assertEq(buildNotificationKey({ shouldNotify: true, reason: 'threshold', total: 12, hardwareCount: 0, securityCount: 2 }, 'high'), 'threshold:12:0:2:high', 'notification dedup key includes urgency and securityCount');
 assertEq(buildNotificationKey({ shouldNotify: false, reason: 'empty', total: 0, hardwareCount: 0 }, 'high'), '', 'non-notifying verdict produces empty key');
 
 // --- 4. Smart Boot Gate ---
@@ -119,16 +111,8 @@ assertEq(evaluateBootGate({ ...calmEnv, powerSaver: true }, strictPolicy).reason
 assertEq(evaluateBootGate({ ...calmEnv, fullscreenActive: true }, strictPolicy).reason, 'fullscreen', 'fullscreen game blocked');
 assertEq(evaluateBootGate({ ...calmEnv, load1m: 7.5 }, strictPolicy).reason, 'high_load', 'high CPU load blocked');
 
-// --- 5. Multi-Distro Parsers ---
+// --- 5. Lean Arch/CachyOS Standalone Parsers ---
 assertEq(parsePacmanLike('linux-cachyos 6.18.2-1 -> 6.18.4-1\nmesa 26.2.1-1 -> 26.2.2-1\n').length, 2, 'pacman parser');
-assertEq(parseAptUpgradable('Listing...\nfirefox/noble-updates 145.0-1 amd64 [upgradable from: 144.0-1]\n')[0].rawName, 'firefox', 'apt parser');
-assertEq(parseDnf5Json('[{"name":"kernel-core","installed_version":"6.18.1","evr":"6.18.4"}]')[0].newVersion, '6.18.4', 'dnf5 parser');
-assertEq(parseZypperXml('<update edition="26.2" name="Mesa" edition-old="26.1"/>')[0].rawName, 'Mesa', 'zypper xml attr-order independent');
-assertEq(
-    parseZypperXml('<to-upgrade>\n<solvable type="package" edition="6.18.4" name="kernel-default" edition-old="6.18.2"/>\n</to-upgrade>')[0].rawName,
-    'kernel-default',
-    'zypper tumbleweed dup solvable parser'
-);
 assertEq(parseHumanSizeBytes('131.3\u00a0MB'), 131300000, 'flatpak nbsp size parser');
 assertEq(parseHumanSizeBytes('15,7 MB'), 15700000, 'flatpak comma size parser');
 const fpInstalled = parseFlatpakInstalled(
@@ -150,25 +134,71 @@ assertEq(fpParsed[0].downloadBytes, 131300000, 'flatpak download bytes');
 assertEq(fpParsed[1].newVersion, '1.0.1 (01f356be)', 'flatpak commit-only rebuild diff');
 assertEq(fpParsed[2].id !== fpParsed[3].id, true, 'flatpak multi-branch unique ids');
 assertEq(parseFlatpakUpdates('org.mozilla.firefox\t145.0\tstable\tsystem\n')[0].rawName, 'org.mozilla.firefox', 'flatpak legacy 4-col parser');
-assertEq(
-    parseDnfCheckUpgrade('python3.12.x86_64 3.12.8-1.fc42 updates\nObsoleting Packages\nold.x86_64 1.0 updates\n', 'dnf5').length,
-    1,
-    'dnf5 dotted pkg & obsoleting cutoff'
+
+// --- 5b. Shared Rust <-> JS Parity Fixture ---
+const [fixtureOk, fixtureBytes] = GLib.file_get_contents('tests/fixtures/parity_cases.json');
+assertEq(fixtureOk, true, 'parity fixture loaded');
+const parity = JSON.parse(new TextDecoder().decode(fixtureBytes));
+for (const c of parity.naming) {
+    assertEq(
+        resolveDisplayName({
+            rawName: c.rawName,
+            appStreamName: c.appStreamName,
+            desktopName: c.desktopName,
+            summary: c.summary,
+        }),
+        { displayName: c.expectedDisplayName, source: c.expectedSource },
+        `parity naming: ${c.rawName}`
+    );
+}
+for (const c of parity.version_diff) {
+    assertEq(diffVersions(c.current, c.next).bump, c.expectedBump, `parity diff: ${c.current} -> ${c.next}`);
+}
+for (const c of parity.urgency) {
+    assertEq(classifyUrgency({ provider: c.provider, rawName: c.rawName }), c.expected, `parity urgency: ${c.rawName}`);
+}
+
+// --- 6. Honest Post-Update Notifications & Terminal Flag Resolution ---
+const failNotif = formatFinishedNotification(
+    { status: 'failed' },
+    { diagnostics: [{ title: 'Paket dosya çakışması' }] },
+    false
 );
-assertEq(parseSnapdJson('{"result":[{"name":"code","version":"1.99","download-size":90000}]}')[0].downloadBytes, 90000, 'snapd json parser');
-assertEq(parseNodeOutdatedJson('{"typescript":{"current":"5.7.0","latest":"5.8.0"}}', 'npm')[0].rawName, 'typescript', 'npm parser');
-assertEq(
-    parseNodeOutdatedJson('{"@google/gemini-cli":{"current":"0.71.1","latest":"0.72.1","location":"/home/mo4tal/.npm-global/lib/node_modules/@google/gemini-cli"}}', 'npm').length,
-    1,
-    'npm user-prefix package not hidden when location is user home'
+assertEq(failNotif.title, 'Update failed', 'failed notification title');
+assertEq(failNotif.body.includes('Paket dosya çakışması'), true, 'failed notification includes diagnostic title');
+assertEq(failNotif.body.includes('up to date'), false, 'failed notification never claims up to date');
+assertEq(failNotif.askCleanup, false, 'failed notification skips cleanup prompt');
+assertEq(failNotif.offerOpenRefit, true, 'failed notification offers Open Refit');
+
+const partialNotif = formatFinishedNotification(
+    { status: 'partial' },
+    { updated_count: 3, failed_count: 1, diagnostics: [{ title: 'Pacman failed' }] },
+    false
 );
-assertEq(parseNodeOutdatedJson('{"error":{"code":"ENOTFOUND","summary":"network down"}}', 'npm').length, 0, 'npm error json ignored');
-assertEq(parseBrewOutdatedJson('{"formulae":[{"name":"ripgrep","installed_versions":["14.1"],"current_version":"14.2"}]}')[0].rawName, 'ripgrep', 'brew parser');
-assertEq(parseRustupCheck('stable-x86_64-unknown-linux-gnu - Update available : 1.90.0 -> 1.91.0\n')[0].newVersion, '1.91.0', 'rustup parser');
-assertEq(parseXbpsUpdates('firefox-145.0_1 update x86_64 https://repo\n')[0].rawName, 'firefox', 'xbps parser');
-assertEq(parseApkUpdates('busybox-1.37.0-r2 x86_64 {busybox} [upgradable from: busybox-1.37.0-r1]\n')[0].rawName, 'busybox', 'apk parser');
-assertEq(parseDnf4CheckUpgrade('kernel-core.x86_64 6.18.4-200.fc41 updates\n')[0].rawName, 'kernel-core', 'dnf4 parser');
-assertEq(parseMiseOutdatedJson('{"node":{"current":"22.10.0","latest":"22.11.0"}}')[0].rawName, 'node', 'mise parser');
+assertEq(partialNotif.title, 'Updates partially completed', 'partial notification title');
+assertEq(partialNotif.body.includes('3 updated, 1 failed'), true, 'partial notification shows real counts');
+assertEq(partialNotif.askCleanup, false, 'partial notification skips cleanup prompt');
+assertEq(partialNotif.offerOpenRefit, true, 'partial notification offers Open Refit');
+
+const lockNotif = formatFinishedNotification({ status: 'blocked_lock' }, null, false);
+assertEq(lockNotif.title, 'Another package manager is running', 'blocked_lock title');
+assertEq(lockNotif.askCleanup, false, 'blocked_lock skips cleanup');
+assertEq(lockNotif.offerOpenRefit, true, 'blocked_lock offers Open Refit');
+
+const okNotif = formatFinishedNotification({ status: 'success' }, { updated_count: 5, failed_count: 0 }, false);
+assertEq(okNotif.title, 'Updates completed', 'success title');
+assertEq(okNotif.askCleanup, true, 'success allows cleanup check');
+assertEq(okNotif.offerOpenRefit, false, 'success does not offer Open Refit');
+
+const upToDateNotif = formatFinishedNotification({ status: 'already_up_to_date' }, null, false);
+assertEq(upToDateNotif.title, 'Already up to date', 'already_up_to_date title');
+assertEq(upToDateNotif.askCleanup, false, 'already_up_to_date skips cleanup');
+
+assertEq(resolveTerminalFlag('/usr/bin/ptyxis'), '--', 'ptyxis flag');
+assertEq(resolveTerminalFlag('gnome-terminal'), '--', 'gnome-terminal flag');
+assertEq(resolveTerminalFlag('xdg-terminal-exec'), null, 'xdg-terminal-exec flag');
+assertEq(resolveTerminalFlag('/usr/bin/alacritty'), '-e', 'alacritty flag');
+assertEq(resolveTerminalFlag('foot'), '-e', 'unknown custom terminal defaults to -e');
 
 print(`Refit core tests: ${passed} passed, ${failed} failed`);
 if (failed > 0)

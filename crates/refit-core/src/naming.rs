@@ -137,13 +137,20 @@ fn normalize_alnum(s: &str) -> String {
 /// Tier 3: Token-Alignment Matcher without regex overhead.
 /// Preserves authentic apostrophes (`'s`) and casing ONLY when present in authoritative text.
 pub fn match_authoritative_name_in_text(raw_name: &str, text: &str) -> Option<String> {
-    let cleaned = raw_name
-        .trim()
-        .strip_prefix("lib32-")
-        .or_else(|| raw_name.trim().strip_prefix("ttf-"))
-        .or_else(|| raw_name.trim().strip_prefix("otf-"))
-        .or_else(|| raw_name.trim().strip_prefix("python-"))
-        .unwrap_or(raw_name.trim());
+    let mut cleaned = raw_name.trim();
+    for pfx in ["lib32-", "ttf-", "otf-", "woff2-", "python3-", "python-", "nodejs-"] {
+        if let Some(rest) = cleaned.strip_prefix(pfx) {
+            cleaned = rest;
+            break;
+        }
+    }
+    for sfx in ["-bin", "-git", "-nightly", "-beta", "-appimage"] {
+        if let Some(rest) = cleaned.strip_suffix(sfx)
+            && rest.len() >= 2 {
+                cleaned = rest;
+                break;
+            }
+    }
 
     let raw_tokens: Vec<&str> = cleaned
         .split(|c: char| c == '-' || c == '_' || c == '.' || c.is_whitespace())
@@ -174,6 +181,10 @@ pub fn match_authoritative_name_in_text(raw_name: &str, text: &str) -> Option<St
         if matched {
             let candidate = trimmed.join(" ");
             if !candidate.is_empty() && candidate != raw_name {
+                // Single-word lowercase prose words like "click" must not hijack display names
+                if raw_tokens.len() == 1 && candidate.chars().next().is_some_and(|c| c.is_lowercase()) {
+                    continue;
+                }
                 return Some(candidate);
             }
         }
@@ -232,13 +243,13 @@ pub fn resolve_display_name(input: &NamingInput<'_>) -> (String, &'static str) {
         return (exact.to_string(), "dictionary");
     }
 
-    // Reverse-DNS Flatpak ID fallback (org.gnome.Loupe -> Loupe)
-    if raw.split('.').count() >= 3 && !raw.contains(' ') {
-        if let Some(last) = raw.split('.').next_back() {
-            let (fmt, _) = format_token(last);
-            return (fmt, "fallback");
-        }
-    }
+    // Reverse-DNS Flatpak ID fallback (org.gnome.Loupe -> Loupe); guard against dotted version numbers (xorg-server-21.1.12)
+    if raw.split('.').count() >= 3 && !raw.contains(' ')
+        && let Some(last) = raw.split('.').next_back()
+            && !last.is_empty() && !last.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                let (fmt, _) = format_token(last);
+                return (fmt, "fallback");
+            }
 
     let mut base = raw;
     let mut tags: Vec<&'static str> = Vec::new();
@@ -266,7 +277,7 @@ pub fn resolve_display_name(input: &NamingInput<'_>) -> (String, &'static str) {
 
     let mut used_dict = false;
     let formatted = base
-        .split(|c| c == '-' || c == '_')
+        .split(['-', '_'])
         .filter(|t| !t.is_empty())
         .map(|tok| {
             let (f, d) = format_token(tok);
@@ -307,38 +318,42 @@ pub fn diff_versions(current: &str, new_ver: &str) -> VersionDiff {
     while i < ob.len().min(nb.len()) && ob[i] == nb[i] {
         i += 1;
     }
+    while i > 0 && (!old_s.is_char_boundary(i) || !new_s.is_char_boundary(i)) {
+        i -= 1;
+    }
     while i > 0
         && ob[i - 1].is_ascii_alphanumeric()
-        && ob.get(i).is_some_and(|b| b.is_ascii_alphanumeric())
+        && (ob.get(i).is_some_and(|b| b.is_ascii_alphanumeric())
+            || nb.get(i).is_some_and(|b| b.is_ascii_alphanumeric()))
     {
         i -= 1;
     }
 
-    fn strip_epoch(s: &str) -> &str {
-        match s.split_once(':') {
-            Some((ep, rest)) if ep.chars().all(|c| c.is_ascii_digit()) => rest,
-            _ => s,
-        }
-    }
-    let (old_up, old_rel) = strip_epoch(old_s).split_once('-').unwrap_or((strip_epoch(old_s), ""));
-    let (new_up, new_rel) = strip_epoch(new_s).split_once('-').unwrap_or((strip_epoch(new_s), ""));
-
-    let bump = if old_up == new_up && old_rel != new_rel {
-        VersionBump::Rebuild
-    } else {
-        let op: Vec<Option<u64>> = old_up.split('.').map(|p| p.parse().ok()).collect();
-        let np: Vec<Option<u64>> = new_up.split('.').map(|p| p.parse().ok()).collect();
-        match (op.first().copied().flatten(), np.first().copied().flatten()) {
-            (Some(a), Some(b)) if a != b => VersionBump::Major,
-            (Some(_), Some(_)) => {
-                if op.get(1).copied().flatten().unwrap_or(0) != np.get(1).copied().flatten().unwrap_or(0) {
-                    VersionBump::Minor
+    let bump = match (
+        crate::version::ParsedVersion::parse(old_s),
+        crate::version::ParsedVersion::parse(new_s),
+    ) {
+        (Some(op), Some(np)) => {
+            if op.epoch != np.epoch {
+                VersionBump::Major
+            } else if op.core == np.core && op.pre == np.pre && op.post == np.post {
+                if op.pkgrel != np.pkgrel {
+                    VersionBump::Rebuild
                 } else {
-                    VersionBump::Patch
+                    VersionBump::Unknown
                 }
+            } else if op.core.len() == 1 && np.core.len() == 1 && op.core[0] >= 10_000_000 {
+                // Date-based versions like 20240501 -> 20240601
+                VersionBump::Minor
+            } else if op.core.first().copied().unwrap_or(0) != np.core.first().copied().unwrap_or(0) {
+                VersionBump::Major
+            } else if op.core.get(1).copied().unwrap_or(0) != np.core.get(1).copied().unwrap_or(0) {
+                VersionBump::Minor
+            } else {
+                VersionBump::Patch
             }
-            _ => VersionBump::Unknown,
         }
+        _ => VersionBump::Unknown,
     };
 
     VersionDiff {
@@ -346,5 +361,51 @@ pub fn diff_versions(current: &str, new_ver: &str) -> VersionDiff {
         common_prefix: old_s[..i].to_string(),
         old_diff: old_s[i..].to_string(),
         new_diff: new_s[i..].to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parity_cases_fixture_matches() {
+        let raw = include_str!("../../../tests/fixtures/parity_cases.json");
+        let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+
+        for case in v["naming"].as_array().unwrap() {
+            let input = NamingInput {
+                raw_name: case["rawName"].as_str().unwrap(),
+                appstream_name: case["appStreamName"].as_str(),
+                desktop_name: case["desktopName"].as_str(),
+                summary: case["summary"].as_str(),
+                description: None,
+                user_overrides: None,
+            };
+            let (disp, src) = resolve_display_name(&input);
+            assert_eq!(disp, case["expectedDisplayName"].as_str().unwrap(), "naming displayName for {}", input.raw_name);
+            assert_eq!(src, case["expectedSource"].as_str().unwrap(), "naming source for {}", input.raw_name);
+        }
+
+        for case in v["version_diff"].as_array().unwrap() {
+            let diff = diff_versions(
+                case["current"].as_str().unwrap(),
+                case["next"].as_str().unwrap(),
+            );
+            let bump_str = match diff.bump {
+                VersionBump::Major => "major",
+                VersionBump::Minor => "minor",
+                VersionBump::Patch => "patch",
+                VersionBump::Rebuild => "rebuild",
+                VersionBump::Unknown => "unknown",
+            };
+            assert_eq!(
+                bump_str,
+                case["expectedBump"].as_str().unwrap(),
+                "diffVersions {} -> {}",
+                case["current"],
+                case["next"]
+            );
+        }
     }
 }

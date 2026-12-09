@@ -60,11 +60,10 @@ fn read_hwmon_temp_c(sys_dir: &Path) -> Option<String> {
     let hwmon_root = sys_dir.join("hwmon");
     let entries = fs::read_dir(hwmon_root).ok()?;
     for e in entries.flatten() {
-        if let Some(milli) = read_trimmed(&e.path().join("temp1_input")).and_then(|s| s.parse::<i64>().ok()) {
-            if (0..=150_000).contains(&milli) {
+        if let Some(milli) = read_trimmed(&e.path().join("temp1_input")).and_then(|s| s.parse::<i64>().ok())
+            && (0..=150_000).contains(&milli) {
                 return Some(format!("{:.1} °C", (milli as f64) / 1000.0));
             }
-        }
     }
     None
 }
@@ -77,11 +76,10 @@ fn read_hwmon_power_w(sys_dir: &Path) -> Option<String> {
         let micro = read_trimmed(&p.join("power1_average"))
             .or_else(|| read_trimmed(&p.join("power1_input")))
             .and_then(|s| s.parse::<u64>().ok());
-        if let Some(uw) = micro {
-            if uw > 0 {
+        if let Some(uw) = micro
+            && uw > 0 {
                 return Some(format!("{:.1} W", (uw as f64) / 1_000_000.0));
             }
-        }
     }
     None
 }
@@ -164,11 +162,10 @@ fn parse_lspci_names() -> HashMap<String, String> {
         return map;
     };
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if let Some((slot, rest)) = line.split_once(' ') {
-            if let Some((_, desc)) = rest.split_once(": ") {
+        if let Some((slot, rest)) = line.split_once(' ')
+            && let Some((_, desc)) = rest.split_once(": ") {
                 map.insert(slot.trim().to_string(), desc.trim().to_string());
             }
-        }
     }
     map
 }
@@ -185,7 +182,7 @@ fn query_fwupd_device_map() -> HashMap<String, FwupdInfo> {
     let Some(bin) = find_in_path("fwupdmgr") else {
         return map;
     };
-    let Ok(out) = run_cmd_timeout(&bin, &["get-devices", "--json"], None, Duration::from_millis(2500)) else {
+    let Ok(out) = run_cmd_timeout(&bin, &["get-devices", "--json"], None, Duration::from_millis(5000)) else {
         return map;
     };
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
@@ -304,11 +301,10 @@ fn scan_hid_batteries() -> Vec<(String, u8)> {
         let p = e.path();
         let scope = read_trimmed(&p.join("scope")).unwrap_or_default();
         let model = read_trimmed(&p.join("model_name")).unwrap_or_default();
-        if scope.eq_ignore_ascii_case("Device") || !model.is_empty() {
-            if let Some(cap) = read_trimmed(&p.join("capacity")).and_then(|c| c.parse::<u8>().ok()) {
+        if (scope.eq_ignore_ascii_case("Device") || !model.is_empty())
+            && let Some(cap) = read_trimmed(&p.join("capacity")).and_then(|c| c.parse::<u8>().ok()) {
                 out.push((model.to_lowercase(), cap));
             }
-        }
     }
     out
 }
@@ -361,13 +357,11 @@ pub fn parse_bluetoothctl_info(mac: &str, stdout: &str) -> Option<HardwareDevice
                     profiles.push(p.to_string());
                 }
             }
-        } else if let Some(v) = l.strip_prefix("Battery Percentage:") {
-            if let Some((_, p)) = v.split_once('(') {
-                if let Some((num, _)) = p.split_once(')') {
+        } else if let Some(v) = l.strip_prefix("Battery Percentage:")
+            && let Some((_, p)) = v.split_once('(')
+                && let Some((num, _)) = p.split_once(')') {
                     battery = num.trim().parse::<u8>().ok();
                 }
-            }
-        }
     }
     if name.is_empty() {
         return None;
@@ -426,7 +420,9 @@ pub fn parse_bluetoothctl_info(mac: &str, stdout: &str) -> Option<HardwareDevice
     })
 }
 
-fn inspect_pci_nvme_telemetry(pci_path: &Path) -> Option<(String, Option<String>, Vec<(String, String)>)> {
+type NvmeTelemetry = (String, Option<String>, Vec<(String, String)>);
+
+fn inspect_pci_nvme_telemetry(pci_path: &Path) -> Option<NvmeTelemetry> {
     let nvme_dir = pci_path.join("nvme");
     let ctrl_entry = fs::read_dir(nvme_dir).ok()?.flatten().next()?;
     let ctrl_path = ctrl_entry.path();
@@ -671,15 +667,14 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
 
             // NVMe-specific SSD Model, Firmware Rev, Temp & Capacity
             let mut nvme_fw_override: Option<String> = None;
-            if category == "storage" && sub_class == "0x0108" {
-                if let Some((nvme_model, nvme_fw, nvme_details)) = inspect_pci_nvme_telemetry(&p) {
+            if category == "storage" && sub_class == "0x0108"
+                && let Some((nvme_model, nvme_fw, nvme_details)) = inspect_pci_nvme_telemetry(&p) {
                     if !nvme_model.is_empty() {
                         human_name = format!("{nvme_model} (NVMe PCIe)");
                     }
                     nvme_fw_override = nvme_fw;
                     details.extend(nvme_details);
                 }
-            }
 
             if let Some(pwr_state) = read_trimmed(&p.join("power_state")) {
                 details.push(("ACPI Güç Durumu".into(), pwr_state));
@@ -735,7 +730,9 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                                     recommended_packages: vec!["vulkan-radeon".into(), "lib32-vulkan-radeon".into()],
                                 });
                             }
-                            if !dri_dir.join("radeonsi_drv_video.so").exists() {
+                            if !dri_dir.join("radeonsi_drv_video.so").exists()
+                                && !dri_dir.join("libgallium_drv_video.so").exists()
+                            {
                                 report.driver_diagnostics.push(DriverDiagnostic {
                                     device_id: slot.clone(),
                                     device_name: human_name.clone(),
@@ -774,11 +771,10 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                         && !matches!(k.as_str(), "system firmware" | "uefi dbx" | "intel management engine")
                         && human_name.to_lowercase().contains(k.as_str())
                 });
-                if let Some((_, fwi)) = fw_match {
-                    if !fwi.guid.is_empty() {
+                if let Some((_, fwi)) = fw_match
+                    && !fwi.guid.is_empty() {
                         details.push(("LVFS / fwupd GUID".into(), fwi.guid.clone()));
                     }
-                }
                 report.devices.push(HardwareDeviceEntry {
                     id: format!("pci:{slot}"),
                     name: human_name,
@@ -854,15 +850,12 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
             let prefix = format!("{fname}:");
             for sub in &usb_dirs {
                 let sname = sub.file_name().to_string_lossy().to_string();
-                if sname.starts_with(&prefix) {
-                    if let Ok(link) = fs::read_link(sub.path().join("driver")) {
-                        if let Some(dname) = link.file_name().map(|f| f.to_string_lossy().to_string()) {
-                            if !iface_drivers.contains(&dname) {
+                if sname.starts_with(&prefix)
+                    && let Ok(link) = fs::read_link(sub.path().join("driver"))
+                        && let Some(dname) = link.file_name().map(|f| f.to_string_lossy().to_string())
+                            && !iface_drivers.contains(&dname) {
                                 iface_drivers.push(dname);
                             }
-                        }
-                    }
-                }
             }
 
             let (conn_type, cat) = classify_usb_connection(&vid, &pid, &disp_name, &iface_drivers);
@@ -873,7 +866,10 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
 
             let fw_match = fwupd_map
                 .iter()
-                .find(|(k, _)| disp_name.to_lowercase().contains(k.as_str()) || (!prod.is_empty() && k.contains(&prod.to_lowercase())));
+                .find(|(k, _)| {
+                    let prod_l = prod.to_lowercase();
+                    disp_name.to_lowercase().contains(k.as_str()) || (prod_l.len() >= 4 && k.contains(&prod_l))
+                });
 
             let mut details = vec![
                 ("USB Topoloji Yolu".into(), format!("/sys/bus/usb/devices/{fname}")),
@@ -905,10 +901,16 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                 details.push(("Bağlı Arayüz Modülleri".into(), iface_drivers.join(", ")));
             }
 
+            let is_billboard_or_hid = iface_drivers.is_empty()
+                && (cat == "usb_hub"
+                    || disp_name.to_ascii_lowercase().contains("billboard")
+                    || disp_name.to_ascii_lowercase().contains("keychron"));
             let mut status = "ok".to_string();
-            let mut note = if iface_drivers.is_empty() {
+            let mut note = if iface_drivers.is_empty() && !is_billboard_or_hid {
                 status = "missing_driver".into();
                 "Hiçbir USB arayüz sürücüsü bağlanmadı!".to_string()
+            } else if is_billboard_or_hid {
+                "Kullanıcı alanı (libusb/HID) veya USB-C Billboard arayüzü".to_string()
             } else if let Some((_, fwi)) = fw_match {
                 if !fwi.note.is_empty() {
                     fwi.note.clone()
@@ -919,7 +921,7 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                 format!("Sürücü: {}", iface_drivers.join(", "))
             };
 
-            if iface_drivers.is_empty() && settings.check_missing_drivers {
+            if iface_drivers.is_empty() && !is_billboard_or_hid && settings.check_missing_drivers {
                 report.driver_diagnostics.push(DriverDiagnostic {
                     device_id: format!("usb:{vid}:{pid}"),
                     device_name: disp_name.clone(),
@@ -955,42 +957,57 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
     }
 
     // 3. Bluetooth Paired & Connected Peripherals (`bluetoothctl`)
-    if settings.check_hardware_peripherals && Path::new("/sys/class/bluetooth").is_dir() {
-        if let Some(btctl) = find_in_path("bluetoothctl") {
-            if let Ok(devs_out) = run_cmd_timeout(&btctl, &["devices"], None, Duration::from_millis(1500)) {
-                for line in String::from_utf8_lossy(&devs_out.stdout).lines().take(16) {
-                    let mut parts = line.split_whitespace();
-                    if parts.next() != Some("Device") {
-                        continue;
-                    }
-                    let Some(mac) = parts.next() else {
-                        continue;
-                    };
-                    if let Ok(info_out) = run_cmd_timeout(&btctl, &["info", mac], None, Duration::from_millis(1200)) {
-                        if let Some(mut entry) = parse_bluetoothctl_info(mac, &String::from_utf8_lossy(&info_out.stdout)) {
-                            if let Some((_, fwi)) = fwupd_map.iter().find(|(k, _)| entry.name.to_lowercase().contains(k.as_str())) {
-                                entry.fwupd_supported = fwi.updatable;
-                                if !fwi.version.is_empty() {
-                                    entry.firmware_version = Some(fwi.version.clone());
-                                }
-                                if !fwi.note.is_empty() {
-                                    entry.note = fwi.note.clone();
-                                }
-                            }
-                            report.devices.push(entry);
+    if settings.check_hardware_peripherals && Path::new("/sys/class/bluetooth").is_dir()
+        && let Some(btctl) = find_in_path("bluetoothctl")
+            && let Ok(devs_out) = run_cmd_timeout(&btctl, &["devices"], None, Duration::from_millis(1500)) {
+                let macs: Vec<String> = String::from_utf8_lossy(&devs_out.stdout)
+                    .lines()
+                    .take(16)
+                    .filter_map(|line| {
+                        let mut parts = line.split_whitespace();
+                        if parts.next() == Some("Device") {
+                            parts.next().map(|m| m.to_string())
+                        } else {
+                            None
                         }
-                    }
+                    })
+                    .collect();
+                let entries: Vec<Option<HardwareDeviceEntry>> = std::thread::scope(|s| {
+                    let handles: Vec<_> = macs
+                        .iter()
+                        .map(|mac| {
+                            let bt = &btctl;
+                            let fw = &fwupd_map;
+                            s.spawn(move || {
+                                let info_out = run_cmd_timeout(bt, &["info", mac], None, Duration::from_millis(1200)).ok()?;
+                                let mut entry = parse_bluetoothctl_info(mac, &String::from_utf8_lossy(&info_out.stdout))?;
+                                if let Some((_, fwi)) = fw.iter().find(|(k, _)| entry.name.to_lowercase().contains(k.as_str())) {
+                                    entry.fwupd_supported = fwi.updatable;
+                                    if !fwi.version.is_empty() {
+                                        entry.firmware_version = Some(fwi.version.clone());
+                                    }
+                                    if !fwi.note.is_empty() {
+                                        entry.note = fwi.note.clone();
+                                    }
+                                }
+                                Some(entry)
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+                });
+                for entry in entries.into_iter().flatten() {
+                    report.devices.push(entry);
                 }
             }
-        }
-    }
 
-    // 4. CPU Microcode Check (`GenuineIntel` / `AuthenticAMD`)
-    if settings.check_missing_drivers {
-        if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
+    // 4. CPU Microcode Check (`GenuineIntel` / `AuthenticAMD`, skip inside VMs/containers)
+    if settings.check_missing_drivers
+        && let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
+            let in_vm = cpuinfo.contains("hypervisor");
             let has_ucode_sysfs = Path::new("/sys/devices/system/cpu/cpu0/microcode/version").exists();
             let boot_dir = Path::new("/boot");
-            if boot_dir.is_dir() && !has_ucode_sysfs {
+            if !in_vm && boot_dir.is_dir() && !has_ucode_sysfs {
                 if cpuinfo.contains("GenuineIntel") && !boot_dir.join("intel-ucode.img").exists() {
                     report.driver_diagnostics.push(DriverDiagnostic {
                         device_id: "cpu:microcode".into(),
@@ -1012,7 +1029,6 @@ pub fn scan_hardware_and_drivers(settings: &RefitSettings) -> HardwareAuditRepor
                 }
             }
         }
-    }
 
     // Sort connected & problematic devices first, then GPU/Display/NVMe, then USB/BT
     let cat_rank = |cat: &str| match cat {

@@ -5,8 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -165,13 +166,41 @@ impl Default for RefitSettings {
     }
 }
 
+struct SettingsLock {
+    _file: File,
+}
+
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn acquire_settings_lock(path: &Path, exclusive: bool) -> Option<SettingsLock> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let lock_path = path.with_extension("json.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .ok()?;
+    let op = if exclusive { libc::LOCK_EX } else { libc::LOCK_SH };
+    unsafe {
+        libc::flock(file.as_raw_fd(), op);
+    }
+    Some(SettingsLock { _file: file })
+}
+
 impl RefitSettings {
     pub fn default_path() -> PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        base.join("refit").join("settings.json")
+        crate::paths::default_settings_path()
     }
 
     pub fn load() -> Self {
@@ -179,10 +208,17 @@ impl RefitSettings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let mut s: Self = fs::read_to_string(path)
-            .ok()
-            .and_then(|txt| serde_json::from_str(&txt).ok())
-            .unwrap_or_default();
+        let _lock = acquire_settings_lock(path, false);
+        let mut s: Self = match fs::read_to_string(path) {
+            Ok(txt) => match serde_json::from_str(&txt) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let _ = fs::copy(path, path.with_extension("json.corrupt"));
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        };
         s.max_parallel_workers = s.max_parallel_workers.clamp(1, 8);
         s.cleanup_cache_keep_versions = s.cleanup_cache_keep_versions.clamp(1, 5);
         s.cleanup_threshold_mb = s.cleanup_threshold_mb.clamp(128, 65536);
@@ -197,7 +233,12 @@ impl RefitSettings {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("json.tmp");
+        let _lock = acquire_settings_lock(path, true);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!("json.tmp.{}.{nanos}", std::process::id()));
         let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         {
             let mut f = OpenOptions::new()
@@ -207,7 +248,7 @@ impl RefitSettings {
                 .mode(0o600)
                 .open(&tmp)?;
             f.write_all(json.as_bytes())?;
-            f.flush()?;
+            f.sync_all()?;
         }
         fs::rename(&tmp, path)
     }

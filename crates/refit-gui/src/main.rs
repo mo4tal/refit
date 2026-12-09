@@ -1,1035 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // `refit-gui` — Adaptive GTK4 + Libadwaita Universal Update, Hardware/Driver, Theme/Cursor & Harmony Observatory
-// Features:
-// - Top 4-Card Live Overview Strip (Updates, Display/Hz Continuity, Active Appearance/Cursor, Hardware & Protection).
-// - Deep `AdwExpanderRow` inspectors for Active & Installed Icon/Cursor/GTK/Font packs with 1-click "Şimdi Güncelle"
-//   (including custom Xcursor pixel-size synthesis like `14px`), "Kaynak URL Bağla", and "Klasörü Aç".
-// - Deep `/sys` & Pure-Rust EDID Hardware Telemetry (`PCIe GT/s ×16`, `VRAM`, `Resizable BAR`, `GPU Temp/Power`,
-//   `NVMe Firmware Rev`, `USB Mbps & Autosuspend`, `Bluetooth Battery & Profiles`, `DRM Modes`).
-// - 28-Rule Cross-Layer System Harmony Inspector (2,400+ scenarios) with `current_vs_expected`, `inspected_paths`,
-//   1-click backed-up fixes, and per-rule mute/unmute controls.
-// - 42-Provider Package Manager Catalog with binary, config, and cache path inspection + individual ON/OFF toggles.
+
+mod helpers;
+mod state;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use refit_core::assets::{infer_asset_from_url, load_assets_config, save_assets_config, CustomAssetSpec};
+use helpers::*;
+use refit_core::assets::{infer_asset_from_url, load_assets_config, save_assets_config};
 use refit_core::catalog::{probe_all_providers, ProviderKind};
 use refit_core::checkpoint::{build_rollback_plan, default_checkpoints_dir, list_checkpoints};
 use refit_core::cleanup::{execute_cleanup_streaming, scan_cleanup_candidates, CleanupReport, CleanupTier};
 use refit_core::discovery::{repair_app_desktop_entries, OwnershipKind};
-use refit_core::executor::{default_runs_dir, execute_rollback_streaming, execute_updates_streaming, find_companion_bin};
-use refit_core::hardware::{HardwareAuditReport, HardwareDeviceEntry};
-use refit_core::harmony::{apply_harmony_fix, HarmonyCheck, HarmonyReport, HarmonyStatus};
-use refit_core::model::{PreflightReport, UpdateItem, UpdateSnapshot, Urgency, VersionBump};
-use refit_core::naming::diff_versions;
+use refit_core::executor::{default_runs_dir, execute_rollback_streaming, find_companion_bin};
+use refit_core::harmony::{apply_harmony_fix, HarmonyStatus};
+use refit_core::model::{UpdateItem, UpdateSnapshot, VersionBump};
+use refit_core::orchestrator::{run_verified_update, OrchestratedResult};
 use refit_core::providers::scan_all;
 use refit_core::rawlog::export_bug_report;
 use refit_core::settings::{CleanupPolicy, PostCleanupPolicy, RefitSettings};
 use refit_core::storage::{notify_daemon_snapshot_updated, RefitStore};
-use refit_core::themes::{decode_op_id, ActiveThemeStatus, ThemeUpdateOp};
+use refit_core::themes::{decode_op_id, ThemeUpdateOp};
+use state::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
-
-const APP_ID: &str = "dev.mo4tal.Refit.Gui";
-const REFIT_LOGO_SVG: &[u8] = include_bytes!("../../../packaging/icons/hicolor/scalable/apps/dev.mo4tal.Refit.Gui.svg");
-
-const APP_CSS: &str = r#"
-.refit-pill {
-    border-radius: 99px;
-    padding: 2px 9px;
-    font-size: 0.78em;
-    font-weight: 700;
-    font-feature-settings: "tnum";
-}
-.refit-pill-hw {
-    background-color: alpha(@warning_bg_color, 0.22);
-    color: @warning_color;
-}
-.refit-pill-major {
-    background-color: alpha(@error_bg_color, 0.20);
-    color: @error_color;
-}
-.refit-pill-minor {
-    background-color: alpha(@accent_bg_color, 0.18);
-    color: @accent_color;
-}
-.refit-pill-patch {
-    background-color: alpha(@success_bg_color, 0.18);
-    color: @success_color;
-}
-.refit-pill-muted {
-    background-color: alpha(currentColor, 0.08);
-    opacity: 0.76;
-}
-.refit-sidebar-card {
-    border-radius: 14px;
-    padding: 11px 12px;
-    background-color: alpha(currentColor, 0.045);
-    border: 1px solid alpha(currentColor, 0.10);
-}
-.refit-status-dot {
-    min-width: 8px;
-    min-height: 8px;
-    border-radius: 99px;
-}
-.refit-status-dot-ok {
-    background-color: @success_color;
-}
-.refit-status-dot-warn {
-    background-color: @warning_color;
-}
-.refit-status-dot-err {
-    background-color: @error_color;
-}
-.refit-mini-bar trough {
-    min-height: 5px;
-    border-radius: 99px;
-    background-color: alpha(currentColor, 0.10);
-}
-.refit-mini-bar progress {
-    min-height: 5px;
-    border-radius: 99px;
-    background-color: @accent_bg_color;
-}
-.refit-mini-bar-warn progress {
-    background-color: @warning_bg_color;
-}
-.refit-mini-bar-err progress {
-    background-color: @error_bg_color;
-}
-.refit-sidebar-link-btn {
-    padding: 4px 6px;
-    border-radius: 8px;
-    font-weight: 500;
-}
-.refit-sidebar-link-btn:hover {
-    background-color: alpha(currentColor, 0.06);
-}
-.refit-lock-note {
-    border-radius: 10px;
-    padding: 8px 10px;
-    background-color: alpha(@warning_bg_color, 0.12);
-    border: 1px solid alpha(@warning_bg_color, 0.25);
-}
-flowbox.refit-clean-flow > flowboxchild,
-flowbox.refit-clean-flow > flowboxchild:hover,
-flowbox.refit-clean-flow > flowboxchild:active,
-flowbox.refit-clean-flow > flowboxchild:hover:active,
-flowbox.refit-clean-flow > flowboxchild:focus,
-flowbox.refit-clean-flow > flowboxchild:focus-visible,
-flowbox.refit-clean-flow > flowboxchild:selected,
-flowbox.refit-clean-flow > flowboxchild:drop(active) {
-    background: transparent;
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-    outline: none;
-    padding: 0;
-    margin: 0;
-    min-width: 0;
-    min-height: 0;
-}
-button.refit-overview-card {
-    border-radius: 14px;
-    padding: 12px 14px;
-    background-image: none;
-    background-color: alpha(currentColor, 0.04);
-    border: 1px solid alpha(currentColor, 0.09);
-    box-shadow: none;
-    transition: background-color 140ms ease, border-color 140ms ease;
-}
-button.refit-overview-card:hover {
-    background-color: alpha(@accent_bg_color, 0.10);
-    border-color: alpha(@accent_bg_color, 0.30);
-}
-button.refit-overview-card:active {
-    background-color: alpha(@accent_bg_color, 0.16);
-    border-color: alpha(@accent_bg_color, 0.40);
-}
-.refit-detail-hero {
-    border-radius: 16px;
-    padding: 16px;
-    background-color: alpha(currentColor, 0.04);
-    border: 1px solid alpha(currentColor, 0.09);
-}
-.refit-log-view {
-    font-family: monospace;
-    font-size: 0.88em;
-    padding: 12px;
-}
-.refit-sheet-toolbar {
-    border-top: 1px solid alpha(currentColor, 0.12);
-}
-.refit-bottom-bar {
-    padding: 10px 16px;
-    border-top: 1px solid alpha(currentColor, 0.10);
-}
-.refit-progress-box {
-    padding: 8px 16px;
-    border-bottom: 1px solid alpha(currentColor, 0.08);
-}
-"#;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Category {
-    All,
-    Hardware,
-    System,
-    Applications,
-    Developer,
-    ThemesAndAssets,
-    AppsAndCleanup,
-    Harmony,
-    ProvidersCatalog,
-    History,
-}
-
-const ALL_CATEGORIES: [Category; 10] = [
-    Category::All,
-    Category::Hardware,
-    Category::System,
-    Category::Applications,
-    Category::Developer,
-    Category::ThemesAndAssets,
-    Category::AppsAndCleanup,
-    Category::Harmony,
-    Category::ProvidersCatalog,
-    Category::History,
-];
-
-impl Category {
-    fn title(self) -> &'static str {
-        match self {
-            Self::All => "Tümü",
-            Self::Hardware => "Donanım ve Sürücüler",
-            Self::System => "Sistem",
-            Self::Applications => "Uygulamalar",
-            Self::Developer => "Geliştirici",
-            Self::ThemesAndAssets => "İkon, Tema ve Fontlar",
-            Self::AppsAndCleanup => "Uygulamalar ve Bakım",
-            Self::Harmony => "Sistem Uyumu",
-            Self::ProvidersCatalog => "Paket Yöneticileri",
-            Self::History => "Geçmiş ve Geri Dönüş",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            Self::All => "software-update-available-symbolic",
-            Self::Hardware => "computer-symbolic",
-            Self::System => "package-x-generic-symbolic",
-            Self::Applications => "application-x-executable-symbolic",
-            Self::Developer => "utilities-terminal-symbolic",
-            Self::ThemesAndAssets => "preferences-desktop-appearance-symbolic",
-            Self::AppsAndCleanup => "user-trash-symbolic",
-            Self::Harmony => "emblem-default-symbolic",
-            Self::ProvidersCatalog => "view-grid-symbolic",
-            Self::History => "document-open-recent-symbolic",
-        }
-    }
-
-    fn tooltip(self) -> &'static str {
-        match self {
-            Self::All => "Bekleyen tüm güncellemeler ve canlı sistem özeti",
-            Self::Hardware => "Donanım yazılımları (firmware), bağlı cihaz telemetrisi ve sürücü kontrolleri",
-            Self::System => "İşletim sistemi çekirdeği ve temel sistem paketleri",
-            Self::Applications => "Flatpak, Snap ve masaüstü uygulamaları",
-            Self::Developer => "Cargo, Bun, npm, uv, Rustup gibi geliştirici araçları",
-            Self::ThemesAndAssets => "İkon paketleri, özel boyutlu imleçler, GTK temaları ve yazı tipleri",
-            Self::AppsAndCleanup => "Keşfedilen uygulamalar, upstream radar, kısayol onarımı ve güvenli disk temizliği",
-            Self::Harmony => "Ekran yenileme hızı, GPU, imleç ve sistem ayarlarının uyumluluk denetimi",
-            Self::ProvidersCatalog => "Bu sistemde kurulu ve desteklenen paket kaynaklarını ve temizlik politikalarını yönetin",
-            Self::History => "Otomatik güncelleme yedekleri, geri dönüş noktaları ve işlem kayıtları",
-        }
-    }
-
-    fn matches(self, item: &UpdateItem) -> bool {
-        match self {
-            Self::All => true,
-            Self::Hardware => matches!(item.urgency, Urgency::CriticalHardware | Urgency::CriticalKernel),
-            Self::System => item.category == "system",
-            Self::Applications => item.category == "application" && item.provider != "desktop-themes",
-            Self::Developer => item.category == "developer",
-            Self::ThemesAndAssets => item.provider == "desktop-themes",
-            Self::AppsAndCleanup | Self::Harmony | Self::ProvidersCatalog | Self::History => false,
-        }
-    }
-}
-
-fn assets_config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("refit").join("assets.json")
-}
-
-fn format_bytes(bytes: u64) -> String {
-    if bytes == 0 {
-        return "—".into();
-    }
-    const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB"];
-    let mut val = bytes as f64;
-    let mut i = 0;
-    while val >= 1024.0 && i < UNITS.len() - 1 {
-        val /= 1024.0;
-        i += 1;
-    }
-    if i == 0 || val >= 100.0 {
-        format!("{val:.0} {}", UNITS[i])
-    } else {
-        format!("{val:.1} {}", UNITS[i])
-    }
-}
-
-fn build_refit_logo(size: i32) -> gtk::Image {
-    let bytes = glib::Bytes::from_static(REFIT_LOGO_SVG);
-    if let Ok(tex) = gdk::Texture::from_bytes(&bytes) {
-        let img = gtk::Image::from_paintable(Some(&tex));
-        img.set_pixel_size(size);
-        return img;
-    }
-    let img = gtk::Image::from_icon_name(APP_ID);
-    img.set_pixel_size(size);
-    img
-}
-
-fn ensure_icon_search_paths(theme: &gtk::IconTheme) {
-    let mut existing: HashSet<PathBuf> = theme.search_path().into_iter().collect();
-    let mut candidates = vec![
-        PathBuf::from("/var/lib/flatpak/exports/share/icons"),
-        PathBuf::from("/usr/share/pixmaps"),
-        PathBuf::from("/usr/share/icons"),
-    ];
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        candidates.insert(0, home.join(".local/share/icons"));
-        candidates.insert(1, home.join(".icons"));
-        candidates.insert(2, home.join(".local/share/flatpak/exports/share/icons"));
-    }
-    for dir in candidates {
-        if dir.is_dir() && !existing.contains(&dir) {
-            theme.add_search_path(&dir);
-            existing.insert(dir);
-        }
-    }
-}
-
-fn build_icon(icon_name: &str, size: i32) -> gtk::Image {
-    let img = if icon_name.starts_with('/') && std::path::Path::new(icon_name).is_file() {
-        let gicon = gio::FileIcon::new(&gio::File::for_path(icon_name));
-        gtk::Image::from_gicon(&gicon)
-    } else if !icon_name.is_empty() {
-        if let Some(display) = gdk::Display::default() {
-            let theme = gtk::IconTheme::for_display(&display);
-            if theme.has_icon(icon_name) {
-                gtk::Image::from_icon_name(icon_name)
-            } else {
-                let sym = format!("{icon_name}-symbolic");
-                if theme.has_icon(&sym) {
-                    gtk::Image::from_icon_name(&sym)
-                } else {
-                    gtk::Image::from_icon_name("package-x-generic-symbolic")
-                }
-            }
-        } else {
-            gtk::Image::from_icon_name(icon_name)
-        }
-    } else {
-        gtk::Image::from_icon_name("package-x-generic-symbolic")
-    };
-    img.set_pixel_size(size);
-    img
-}
-
-fn provider_label_tr(provider: &str) -> String {
-    match provider {
-        "pacman" => "Pacman (Sistem Deposu)".into(),
-        "paru" => "Paru (AUR)".into(),
-        "yay" => "Yay (AUR)".into(),
-        "pikaur" => "Pikaur (AUR)".into(),
-        "apt" => "APT (Sistem Deposu)".into(),
-        "dnf5" | "dnf" => "DNF (Sistem Deposu)".into(),
-        "zypper" => "Zypper (Sistem Deposu)".into(),
-        "flatpak" | "flatpak-unused" => "Flatpak Uygulama Mağazası".into(),
-        "snap" => "Snap Uygulama Mağazası".into(),
-        "antigravity" => "Google Antigravity (App & CLI)".into(),
-        "fwupd" => "LVFS Donanım Yazılımı (fwupd)".into(),
-        "desktop-themes" => "Görünüm, İkon ve İmleç Motoru".into(),
-        "hatter" => "Hatter İkon Motoru".into(),
-        "cargo" => "Cargo (Rust Araçları)".into(),
-        "bun" => "Bun (JS/TS Araçları)".into(),
-        "npm" | "pnpm" | "yarn" => format!("{} (Node.js Araçları)", provider),
-        "uv" | "pipx" => format!("{} (Python Araçları)", provider),
-        "rustup" => "Rustup (Rust Derleyici)".into(),
-        other => other.to_string(),
-    }
-}
-
-fn category_label_tr(category: &str, provider: &str) -> &'static str {
-    if provider == "desktop-themes" || provider == "hatter" {
-        return "Görünüm Paketi";
-    }
-    match category {
-        "firmware" => "Donanım Yazılımı",
-        "system" => "Sistem Paketi",
-        "application" => "Masaüstü Uygulaması",
-        "developer" => "Geliştirici Aracı",
-        _ => "Paket",
-    }
-}
-
-fn format_epoch_tr(epoch: u64) -> String {
-    if epoch == 0 {
-        return "—".into();
-    }
-    if let Ok(dt) = glib::DateTime::from_unix_local(epoch as i64) {
-        if let Ok(s) = dt.format("%d.%m.%Y %H:%M") {
-            return s.to_string();
-        }
-    }
-    epoch.to_string()
-}
-
-fn run_mode_label_tr(mode: &str) -> &'static str {
-    match mode {
-        "silent" => "Arka Plan",
-        "gui" => "Uygulama",
-        "tui" => "Terminal",
-        "rollback" => "Geri Dönüş",
-        _ => "İşlem",
-    }
-}
-
-fn run_status_tr(status: &str) -> (&'static str, &'static str) {
-    match status {
-        "success" => ("Başarılı", "refit-pill-patch"),
-        "partial" => ("Kısmi Uyarı", "refit-pill-hw"),
-        "failed" | "error" => ("Hata", "refit-pill-major"),
-        _ => ("Tamamlandı", "refit-pill-muted"),
-    }
-}
-
-fn clean_ui_text(text: &str) -> String {
-    if text.contains('`') {
-        text.replace('`', "")
-    } else {
-        text.to_string()
-    }
-}
-
-fn hardware_cat_icon(cat: &str) -> &'static str {
-    match cat {
-        "display" | "gpu" => "video-display-symbolic",
-        "storage" => "drive-harddisk-solidstate-symbolic",
-        "wireless_receiver" | "network" => "network-wireless-symbolic",
-        "audio" => "audio-headphones-symbolic",
-        "input" => "input-keyboard-symbolic",
-        "bluetooth" => "bluetooth-active-symbolic",
-        _ => "computer-symbolic",
-    }
-}
-
-fn theme_role_icon(role: &str) -> &'static str {
-    match role {
-        "cursor_theme" => "input-mouse-symbolic",
-        "ui_font" | "monospace_font" | "user_font" => "font-x-generic-symbolic",
-        _ => "preferences-desktop-appearance-symbolic",
-    }
-}
-
-fn source_kind_label_tr(kind: &str) -> &'static str {
-    match kind {
-        "hatter_managed" => "Hatter Atomik Sürüm Motoru (20 Varyant Sembolik Bağ)",
-        "release_archive" => "GitHub Sürüm Arşivi (.tar.gz / .zip)",
-        "source_tarball" => "GitHub Kaynak Arşivi + Git Blob SHA-1",
-        "git_repo" => "Yerel Git Deposu (.git)",
-        "system_package" => "Dağıtım Sistem Paketi",
-        "generated_local" => "Dinamik Yerel Üretim (Korunuyor)",
-        "user_local" => "Kullanıcı Klasörü",
-        "builtin" => "Yerleşik Masaüstü Varsayılanı",
-        _ => "Yerel Kaynak",
-    }
-}
-
-fn make_pill(text: &str, cls: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
-        .valign(gtk::Align::Center)
-        .css_classes(["refit-pill", cls])
-        .build()
-}
-
-fn plain_row(title: &str, subtitle: &str) -> adw::ActionRow {
-    let r = adw::ActionRow::new();
-    r.set_use_markup(false);
-    r.set_title(&clean_ui_text(title));
-    if !subtitle.is_empty() {
-        r.set_subtitle(&clean_ui_text(subtitle));
-    }
-    r
-}
-
-fn plain_switch(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
-    let r = adw::SwitchRow::new();
-    r.set_use_markup(false);
-    r.set_title(&clean_ui_text(title));
-    if !subtitle.is_empty() {
-        r.set_subtitle(&clean_ui_text(subtitle));
-    }
-    r.set_active(active);
-    r
-}
-
-fn plain_expander(title: &str, subtitle: &str) -> adw::ExpanderRow {
-    let r = adw::ExpanderRow::new();
-    r.set_use_markup(false);
-    r.set_title(&clean_ui_text(title));
-    if !subtitle.is_empty() {
-        r.set_subtitle(&clean_ui_text(subtitle));
-    }
-    r
-}
-
-/// Multi-line, zero-horizontal-scroll key-value row for the resizable right detail inspector.
-fn detail_kv_row(key: &str, value: &str) -> gtk::ListBoxRow {
-    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    vbox.set_margin_top(9);
-    vbox.set_margin_bottom(9);
-    vbox.set_margin_start(12);
-    vbox.set_margin_end(12);
-
-    let k_lbl = gtk::Label::builder()
-        .label(key)
-        .halign(gtk::Align::Start)
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(pango::WrapMode::WordChar)
-        .css_classes(["dim-label", "caption", "heading"])
-        .build();
-    let v_lbl = gtk::Label::builder()
-        .label(if value.is_empty() { "—" } else { value })
-        .halign(gtk::Align::Start)
-        .xalign(0.0)
-        .hexpand(true)
-        .wrap(true)
-        .wrap_mode(pango::WrapMode::WordChar)
-        .selectable(true)
-        .build();
-
-    vbox.append(&k_lbl);
-    vbox.append(&v_lbl);
-
-    gtk::ListBoxRow::builder()
-        .activatable(false)
-        .selectable(false)
-        .focusable(false)
-        .child(&vbox)
-        .build()
-}
-
-fn insert_clean_flow_child(flow: &gtk::FlowBox, child: &impl IsA<gtk::Widget>) {
-    flow.insert(child, -1);
-    if let Some(fc) = child.parent().and_downcast::<gtk::FlowBoxChild>() {
-        fc.set_focusable(false);
-    }
-}
-
-/// Explains the exact kernel mismatch when `reboot_required` is true (zero guesswork).
-fn describe_reboot_reason() -> String {
-    if let Ok(running_raw) = fs::read_to_string("/proc/sys/kernel/osrelease") {
-        let running = running_raw.trim();
-        if !running.is_empty() && !std::path::Path::new("/usr/lib/modules").join(running).is_dir() {
-            let mut installed: Vec<String> = fs::read_dir("/usr/lib/modules")
-                .ok()
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| e.path().is_dir())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| !n.contains("lts") || running.contains("lts"))
-                .collect();
-            installed.sort();
-            if let Some(newest) = installed.last() {
-                return format!(
-                    "Yeniden başlatma gerekiyor: bellekte {running} çalışıyor, diskte yeni {newest} çekirdeği kurulu"
-                );
-            }
-            return format!(
-                "Yeniden başlatma gerekiyor: çalışan çekirdek ({running}) güncellendi ve eski modül dizini kaldırıldı"
-            );
-        }
-    }
-    "Bekleyen çekirdek veya donanım güncellemeleri için yeniden başlatma gerekiyor".into()
-}
-
-fn open_local_folder(path_str: &str) {
-    let p = std::path::Path::new(path_str);
-    let target = if p.is_file() {
-        p.parent().unwrap_or(p)
-    } else {
-        p
-    };
-    if target.exists() {
-        let uri = glib::filename_to_uri(target, None).ok();
-        if let Some(u) = uri {
-            let _ = gio::AppInfo::launch_default_for_uri(&u, None::<&gio::AppLaunchContext>);
-        }
-    }
-}
-
-fn empty_snapshot(settings: &RefitSettings) -> UpdateSnapshot {
-    UpdateSnapshot {
-        generated_at_epoch: 0,
-        scan_duration_ms: 0,
-        detected_providers: Vec::new(),
-        items: Vec::new(),
-        errors: Vec::new(),
-        reboot_required: false,
-        preflight: refit_core::preflight::run_preflight(),
-        provider_catalog: probe_all_providers(settings),
-        active_themes: Vec::new(),
-        hardware_audit: HardwareAuditReport::default(),
-        harmony_report: HarmonyReport::default(),
-        discovered_apps: Vec::new(),
-        upstream_advisories: Vec::new(),
-        cleanup_report: CleanupReport::default(),
-    }
-}
-
-fn mock_snapshot(settings: &RefitSettings) -> UpdateSnapshot {
-    let mk = |id: &str,
-              prov: &str,
-              cat: &str,
-              raw: &str,
-              disp: &str,
-              sum: &str,
-              icon: &str,
-              old_v: &str,
-              new_v: &str,
-              dl: u64,
-              urg: Urgency,
-              sel: bool| {
-        let vdiff = diff_versions(old_v, new_v);
-        UpdateItem {
-            id: id.into(),
-            provider: prov.into(),
-            category: cat.into(),
-            sub_group: None,
-            raw_name: raw.into(),
-            display_name: disp.into(),
-            name_source: "appstream".into(),
-            summary: sum.into(),
-            icon_name: icon.into(),
-            current_version: old_v.into(),
-            new_version: new_v.into(),
-            version_bump: vdiff.bump,
-            version_diff: vdiff,
-            download_bytes: dl,
-            installed_delta_bytes: 0,
-            urgency: urg,
-            requires_reboot: matches!(urg, Urgency::CriticalHardware | Urgency::CriticalKernel),
-            selectable: sel,
-            held: false,
-            advisories: Vec::new(),
-        }
-    };
-
-    let home_prefix = std::env::var("HOME").unwrap_or_default();
-    let scrub = |opt: Option<String>| -> Option<String> {
-        opt.map(|s| {
-            if !home_prefix.is_empty() && s.starts_with(&home_prefix) {
-                format!("~{}", &s[home_prefix.len()..])
-            } else {
-                s
-            }
-        })
-    };
-    let mut clean_catalog = probe_all_providers(settings);
-    for p in &mut clean_catalog {
-        p.location = scrub(p.location.take());
-        p.config_path = scrub(p.config_path.take());
-        p.cache_path = scrub(p.cache_path.take());
-    }
-
-    UpdateSnapshot {
-        generated_at_epoch: 0,
-        scan_duration_ms: 380,
-        detected_providers: vec![
-            "pacman".into(),
-            "paru".into(),
-            "fwupd".into(),
-            "flatpak".into(),
-            "bun".into(),
-            "npm".into(),
-            "cargo".into(),
-            "rustup".into(),
-            "desktop-themes".into(),
-        ],
-        items: vec![
-            mk(
-                "fwupd:uefi",
-                "fwupd",
-                "firmware",
-                "uefi-system-firmware",
-                "UEFI System Firmware",
-                "Anakart AGESA / PCIe kararlılık ve güvenlik yamaları",
-                "computer-symbolic",
-                "1.12.0",
-                "1.14.0",
-                16_800_000,
-                Urgency::CriticalHardware,
-                true,
-            ),
-            mk(
-                "pacman:linux",
-                "pacman",
-                "system",
-                "linux",
-                "Linux Kernel",
-                "Çekirdek imajı, DRM/KMS ve donanım sürücü modülleri",
-                "system-run-symbolic",
-                "6.14.1-1",
-                "6.14.2-1",
-                138_400_000,
-                Urgency::CriticalKernel,
-                false,
-            ),
-            mk(
-                "pacman:mesa",
-                "pacman",
-                "system",
-                "mesa",
-                "Mesa 3D Graphics Library",
-                "RADV / ANV Vulkan ve OpenGL grafik sürücüleri",
-                "video-display-symbolic",
-                "25.0.2-1",
-                "25.0.3-1",
-                24_600_000,
-                Urgency::Standard,
-                false,
-            ),
-            mk(
-                "desktop-themes:bibata-mock",
-                "desktop-themes",
-                "application",
-                "op:7b2241726368697665496e7374616c6c223a7b227468656d655f6e616d65223a224269626174612d4d6f6465726e2d4963652d3134222c227461726765745f646972223a227e2f2e69636f6e732f4269626174612d4d6f6465726e2d4963652d3134222c22646f776e6c6f61645f75726c223a2268747470733a2f2f6769746875622e636f6d2f66756c3165352f4269626174615f437572736f722f72656c65617365732f646f776e6c6f61642f76322e302e372f4269626174612d4d6f6465726e2d4963652e7461722e787a222c22736f757263655f7265706f5f75726c223a2268747470733a2f2f6769746875622e636f6d2f66756c3165352f4269626174615f437572736f72222c226e65775f76657273696f6e223a2276322e302e37222c226e65775f636f6d6d6974223a6e756c6c7d7d",
-                "Bibata-Modern-Ice-14",
-                "İmleç (Xcursor) Paketi · özel 14×14 px kareler otomatik sentezlenir",
-                "preferences-desktop-appearance-symbolic",
-                "v2.0.6",
-                "v2.0.7",
-                4_200_000,
-                Urgency::Standard,
-                true,
-            ),
-            mk(
-                "cargo:ripgrep",
-                "cargo",
-                "developer",
-                "ripgrep",
-                "Ripgrep (rg)",
-                "Cargo global Rust CLI ikilisi",
-                "utilities-terminal-symbolic",
-                "14.1.0",
-                "14.1.1",
-                0,
-                Urgency::Standard,
-                true,
-            ),
-            mk(
-                "bun:typescript",
-                "bun",
-                "developer",
-                "typescript",
-                "TypeScript Compiler",
-                "Bun global geliştirici aracı",
-                "utilities-terminal-symbolic",
-                "5.7.3",
-                "5.8.2",
-                0,
-                Urgency::Standard,
-                true,
-            ),
-        ],
-        errors: Vec::new(),
-        reboot_required: false,
-        preflight: PreflightReport {
-            ok: true,
-            root_free_bytes: 148 * 1024 * 1024 * 1024,
-            root_total_bytes: 512 * 1024 * 1024 * 1024,
-            boot_free_bytes: Some(1536 * 1024 * 1024),
-            boot_total_bytes: Some(2048 * 1024 * 1024),
-            low_battery_warning: false,
-            active_locks: Vec::new(),
-            snapshot_tool: Some("snapper".into()),
-            reboot_required: false,
-            pending_config_files: Vec::new(),
-            warnings: Vec::new(),
-        },
-        provider_catalog: clean_catalog,
-        active_themes: vec![
-            ActiveThemeStatus {
-                role: "cursor_theme".into(),
-                role_label: "İmleç (Cursor) Paketi".into(),
-                active_name: "Bibata-Modern-Ice-14".into(),
-                is_active: true,
-                resolved_path: Some("~/.icons/Bibata-Modern-Ice-14".into()),
-                source_kind: "release_archive".into(),
-                owner_detail: "GitHub Release · ful1e5/Bibata_Cursor".into(),
-                current_version: "v2.0.6".into(),
-                latest_version: Some("v2.0.7".into()),
-                update_available: true,
-                suggested_upstream_url: Some("https://github.com/ful1e5/Bibata_Cursor".into()),
-                inherits: Vec::new(),
-                missing_inherits: Vec::new(),
-                variants: Vec::new(),
-                cursor_sizes: vec![14, 22, 24, 28, 32, 48, 64, 96],
-                file_count: 96,
-                cache_valid: true,
-                update_item_id: Some("desktop-themes:bibata-mock".into()),
-            },
-            ActiveThemeStatus {
-                role: "icon_theme".into(),
-                role_label: "İkon Paketi Ailesi".into(),
-                active_name: "Papirus-Dark".into(),
-                is_active: true,
-                resolved_path: Some("~/.local/share/icons/Papirus-Dark".into()),
-                source_kind: "git_repo".into(),
-                owner_detail: "Git SHA-1 Doğrulamalı · PapirusDevelopmentTeam".into(),
-                current_version: "a48c91e2".into(),
-                latest_version: Some("a48c91e2".into()),
-                update_available: false,
-                suggested_upstream_url: Some("https://github.com/PapirusDevelopmentTeam/papirus-icon-theme".into()),
-                inherits: vec!["Papirus".into(), "Adwaita".into(), "hicolor".into()],
-                missing_inherits: Vec::new(),
-                variants: vec!["Papirus-Dark".into(), "Papirus-Light".into(), "Papirus".into()],
-                cursor_sizes: Vec::new(),
-                file_count: 4000,
-                cache_valid: true,
-                update_item_id: None,
-            },
-            ActiveThemeStatus {
-                role: "ui_font".into(),
-                role_label: "Arayüz Yazı Tipi".into(),
-                active_name: "Adwaita Sans".into(),
-                is_active: true,
-                resolved_path: Some("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf".into()),
-                source_kind: "system_package".into(),
-                owner_detail: "adwaita-fonts (sistem paketi)".into(),
-                current_version: "48.2-1".into(),
-                latest_version: None,
-                update_available: false,
-                suggested_upstream_url: None,
-                inherits: Vec::new(),
-                missing_inherits: Vec::new(),
-                variants: Vec::new(),
-                cursor_sizes: Vec::new(),
-                file_count: 1,
-                cache_valid: true,
-                update_item_id: None,
-            },
-        ],
-        hardware_audit: HardwareAuditReport {
-            devices: vec![
-                HardwareDeviceEntry {
-                    id: "pci:0000:03:00.0".into(),
-                    name: "AMD Radeon RX 7800 XT (Navi 32)".into(),
-                    connection_type: "PCIe / Anakart".into(),
-                    category: "gpu".into(),
-                    vendor_product_id: "1002:747e".into(),
-                    driver: Some("amdgpu".into()),
-                    firmware_version: None,
-                    battery_percent: None,
-                    connected: true,
-                    fwupd_supported: false,
-                    status: "ok".into(),
-                    note: "Çekirdek sürücüsü aktif: amdgpu · Vulkan RADV & VA-API hazır".into(),
-                    details: vec![
-                        ("PCIe Hat Genişliği ve Hızı".into(), "Anlık: 16.0 GT/s PCIe ×16 · Maksimum: 16.0 GT/s PCIe ×16".into()),
-                        ("Video Belleği (VRAM)".into(), "1.84 GiB kullanılan / 16.00 GiB toplam".into()),
-                        ("Resizable BAR / SAM".into(), "Etkin (16.00 GiB CPU görünür)".into()),
-                        ("GPU Sıcaklığı".into(), "41.0 °C".into()),
-                    ],
-                },
-                HardwareDeviceEntry {
-                    id: "drm:card1-DP-1".into(),
-                    name: "DELL AW2724DM (DP-1)".into(),
-                    connection_type: "Ekran Bağlantısı (DRM)".into(),
-                    category: "display".into(),
-                    vendor_product_id: "DP-1".into(),
-                    driver: Some("DRM/KMS (card1)".into()),
-                    firmware_version: None,
-                    battery_percent: None,
-                    connected: true,
-                    fwupd_supported: false,
-                    status: "ok".into(),
-                    note: "Konnektör aktif (DP-1) · EDID doğrulandı · Doğal çözünürlük 2560x1440".into(),
-                    details: vec![
-                        ("Fiziksel Panel Boyutu".into(), "60×34 cm (~27.0\")".into()),
-                        ("DRM Çözünürlük Modları".into(), "2560x1440, 1920x1080".into()),
-                    ],
-                },
-                HardwareDeviceEntry {
-                    id: "pci:0000:04:00.0".into(),
-                    name: "Samsung SSD 990 PRO 1TB (NVMe PCIe)".into(),
-                    connection_type: "NVMe / PCIe Depolama".into(),
-                    category: "storage".into(),
-                    vendor_product_id: "144d:a80c".into(),
-                    driver: Some("nvme".into()),
-                    firmware_version: Some("4B2QJXD7".into()),
-                    battery_percent: None,
-                    connected: true,
-                    fwupd_supported: true,
-                    status: "ok".into(),
-                    note: "LVFS / fwupd üzerinden doğrudan güncellenebilir".into(),
-                    details: vec![
-                        ("NVMe Firmware Sürümü".into(), "4B2QJXD7".into()),
-                        ("NVMe Sıcaklığı".into(), "36.8 °C".into()),
-                        ("Kapasite".into(), "931.51 GiB".into()),
-                    ],
-                },
-                HardwareDeviceEntry {
-                    id: "usb:1-4:046d:c548".into(),
-                    name: "Logitech Bolt USB Receiver".into(),
-                    connection_type: "Kablosuz 2.4GHz Alıcı".into(),
-                    category: "wireless_receiver".into(),
-                    vendor_product_id: "046d:c548".into(),
-                    driver: Some("usbhid".into()),
-                    firmware_version: Some("05.02".into()),
-                    battery_percent: Some(90),
-                    connected: true,
-                    fwupd_supported: true,
-                    status: "ok".into(),
-                    note: "LVFS / fwupd üzerinden doğrudan güncellenebilir".into(),
-                    details: vec![
-                        ("USB Hat Hızı".into(), "12 Mbps (USB Tam Hız · HID 1000Hz)".into()),
-                        ("Güç Yönetimi (Autosuspend)".into(), "on (Kesintisiz Tam Yoklama)".into()),
-                    ],
-                },
-                HardwareDeviceEntry {
-                    id: "bt:AA:BB:CC:10:20:30".into(),
-                    name: "Sony WH-1000XM5".into(),
-                    connection_type: "Bluetooth".into(),
-                    category: "audio".into(),
-                    vendor_product_id: "AA:BB:CC:10:20:30".into(),
-                    driver: Some("BlueZ / PipeWire-BlueZ5".into()),
-                    firmware_version: None,
-                    battery_percent: Some(85),
-                    connected: true,
-                    fwupd_supported: false,
-                    status: "ok".into(),
-                    note: "Aktif Bluetooth bağlantısı (A2DP / Handsfree hazır)".into(),
-                    details: vec![
-                        ("Desteklenen Profiller".into(), "Audio Sink, Handsfree, A/V Remote Control".into()),
-                    ],
-                },
-            ],
-            driver_diagnostics: Vec::new(),
-        },
-        harmony_report: HarmonyReport {
-            evaluated_scenarios: 2416,
-            ok_count: 26,
-            drift_count: 0,
-            advisory_count: 2,
-            checks: vec![
-                HarmonyCheck {
-                    id: "desktop-flatpak-harmony".into(),
-                    domain: "Masaüstü & Görünüm".into(),
-                    title: "Flatpak Uygulamaları Yerel İmleç (`~/.icons`) Paketlerini Göremiyor Olabilir".into(),
-                    status: HarmonyStatus::Advisory,
-                    detail: "Yerel ikon/imleç dizinleriniz dolu ancak Flatpak `xdg-data/icons:ro` ve `~/.icons:ro` okuma izinleri tam tanımlı değil.".into(),
-                    fix_id: Some("sync-flatpak-themes".into()),
-                    fix_label: Some("Flatpak İkon ve İmleç Erişimini Eşitle".into()),
-                    inspected_paths: vec!["~/.local/share/flatpak/overrides/global".into()],
-                    current_vs_expected: "Eksik salt-okunur bağ: xdg-data/icons:ro / ~/.icons:ro".into(),
-                },
-                HarmonyCheck {
-                    id: "display-login-hz-sync".into(),
-                    domain: "Ekran & Yenileme Hızı".into(),
-                    title: "GDM Giriş Ekranı ve Oturum Yenileme Hızı Senkronize (DP-1 2560×1440 @ 165.00 Hz)".into(),
-                    status: HarmonyStatus::VerifiedOk,
-                    detail: "Oturum açılışında 60Hz→165Hz modeset görüntü kesintisi oluşmaz.".into(),
-                    fix_id: None,
-                    fix_label: None,
-                    inspected_paths: vec!["~/.config/monitors.xml".into(), "/var/lib/gdm/.config/monitors.xml".into()],
-                    current_vs_expected: "Oturum: 165.00 Hz == GDM: 165.00 Hz".into(),
-                },
-                HarmonyCheck {
-                    id: "display-edid-max-hz-check".into(),
-                    domain: "Ekran & Yenileme Hızı".into(),
-                    title: "Monitör EDID Donanım Kapasitesi Tam Kullanımda (DP-1 · 165 Hz)".into(),
-                    status: HarmonyStatus::VerifiedOk,
-                    detail: "EDID zamanlama tablosu maksimum 165 Hz bildiriyor; masaüstü tam kapasitede çalışıyor.".into(),
-                    fix_id: None,
-                    fix_label: None,
-                    inspected_paths: vec!["/sys/class/drm/card1-DP-1/edid".into()],
-                    current_vs_expected: "Aktif: 165.00 Hz / EDID Tavanı: 165 Hz".into(),
-                },
-                HarmonyCheck {
-                    id: "desktop-cursor-size-sync".into(),
-                    domain: "Masaüstü & Görünüm".into(),
-                    title: "Aktif İmleç (`Bibata-Modern-Ice-14`) `14px` Doğal Boyutla Tam Uyumlu".into(),
-                    status: HarmonyStatus::VerifiedOk,
-                    detail: "GSettings `cursor-size=14` değeri imleç ikilisindeki doğal kare boyutlarıyla birebir örtüşüyor.".into(),
-                    fix_id: None,
-                    fix_label: None,
-                    inspected_paths: vec!["~/.icons/Bibata-Modern-Ice-14/cursors/default".into()],
-                    current_vs_expected: "Seçili: 14px ∈ Mevcut: [14, 22, 24, 28, 32, 48, 64, 96] px".into(),
-                },
-                HarmonyCheck {
-                    id: "gpu-resizable-bar-check".into(),
-                    domain: "GPU & Grafik Yığını".into(),
-                    title: "GPU Resizable BAR / SAM Etkin (16.0 GiB Tam Erişim)".into(),
-                    status: HarmonyStatus::VerifiedOk,
-                    detail: "İşlemci ekran kartının tüm VRAM adres alanına tek seferde erişebiliyor.".into(),
-                    fix_id: None,
-                    fix_label: None,
-                    inspected_paths: vec!["/sys/bus/pci/devices/0000:03:00.0/mem_info_vis_vram_total".into()],
-                    current_vs_expected: "Görünür BAR: 16.00 GiB / Toplam VRAM: 16.00 GiB".into(),
-                },
-            ],
-        },
-        discovered_apps: Vec::new(),
-        upstream_advisories: Vec::new(),
-        cleanup_report: CleanupReport::default(),
-    }
-}
-
-enum StreamMsg {
-    Chunk(String),
-    Done {
-        status: String,
-        self_healed: usize,
-        diag_summary: Option<String>,
-    },
-    Error(String),
-}
-
-struct UiState {
-    settings: RefitSettings,
-    snapshot: UpdateSnapshot,
-    category: Category,
-    query: String,
-    selected_id: Option<String>,
-    detail_hidden_by_user: bool,
-    unchecked_ids: HashSet<String>,
-    assets: Vec<CustomAssetSpec>,
-    scanning: bool,
-    applying: bool,
-    last_op_was_cleanup: bool,
-}
-
-#[derive(Clone)]
-enum CleanupDialogMode {
-    PreUpdate(Vec<UpdateItem>),
-    PostUpdate,
-    Manual,
-}
 
 fn spawn_cleanup_and_optional_update(
     settings: RefitSettings,
@@ -1040,75 +37,100 @@ fn spawn_cleanup_and_optional_update(
     poller: &Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>,
 ) {
     state.borrow_mut().last_op_was_cleanup = pending_items.is_none();
+    let prev_snap = state.borrow().snapshot.clone();
     let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
     std::thread::spawn(move || {
         let tx_c = tx.clone();
+        let mut cleanup_failed_msg: Option<String> = None;
+        let mut cleanup_ok_count = 0usize;
+        let mut cleanup_fail_count = 0usize;
         if !selected_cats.is_empty() {
             let _ = tx_c.send(StreamMsg::Chunk("=== [refit] Güvenli disk temizliği başlatılıyor… ===\n".into()));
             match execute_cleanup_streaming(&settings, &selected_cats, &selected_orphans, |_p, chunk| {
                 let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
             }) {
                 Ok(res) => {
+                    cleanup_ok_count = res.succeeded_categories.len();
+                    cleanup_fail_count = res.failed_categories.len();
                     let mb = res.reclaimed_bytes_estimated / (1024 * 1024);
                     let _ = tx_c.send(StreamMsg::Chunk(format!(
                         "\n[temizlik] Tamamlandı (~{mb} MiB alan açıldı).\n"
                     )));
+                    if !res.failed_categories.is_empty() {
+                        cleanup_failed_msg = Some(format!(
+                            "Temizlik kısmen/tamamen başarısız: {}",
+                            res.failed_categories.join(", ")
+                        ));
+                    }
                 }
                 Err(e) => {
-                    let _ = tx_c.send(StreamMsg::Chunk(format!("\n[temizlik] Uyarı: {e}\n")));
+                    cleanup_fail_count = selected_cats.len();
+                    let _ = tx_c.send(StreamMsg::Chunk(format!("\n[temizlik] Hata: {e}\n")));
+                    cleanup_failed_msg = Some(format!("Temizlik hatası: {e}"));
                 }
             }
         }
-        if let Some(items) = pending_items {
-            if !items.is_empty() {
+        if let Some(items) = pending_items
+            && !items.is_empty() {
                 let requested_ids: HashSet<String> = items.iter().map(|i| i.id.clone()).collect();
-                let _ = tx_c.send(StreamMsg::Chunk("\n=== [refit] Güncelleme öncesi son denetim yapılıyor… ===\n".into()));
-                let pre_snap = scan_all(&HashMap::new());
-                if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
-                    let _ = store.save_snapshot(&pre_snap);
-                    notify_daemon_snapshot_updated();
-                }
-                let verified: Vec<UpdateItem> = pre_snap
-                    .items
-                    .into_iter()
-                    .filter(|i| !i.held && requested_ids.contains(&i.id))
-                    .collect();
-                if verified.is_empty() {
-                    let _ = tx.send(StreamMsg::Done {
-                        status: "already_up_to_date".into(),
-                        self_healed: 0,
-                        diag_summary: None,
-                    });
-                    return;
-                }
-                match execute_updates_streaming("gui", &verified, true, |_p, chunk| {
-                    let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
-                }) {
-                    Ok(m) => {
-                        let diag_summary = m
+                match run_verified_update(
+                    "gui",
+                    Some(&requested_ids),
+                    Some(&prev_snap),
+                    true,
+                    None,
+                    |_p, chunk| {
+                        let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
+                    },
+                    |_| {},
+                ) {
+                    Ok(OrchestratedResult::AlreadyUpToDate(snap)) => {
+                        let _ = tx.send(StreamMsg::Done {
+                            status: "already_up_to_date".into(),
+                            updated_count: 0,
+                            failed_count: 0,
+                            self_healed: 0,
+                            diag_summary: None,
+                            post_snapshot: Some(snap),
+                        });
+                    }
+                    Ok(OrchestratedResult::Completed { manifest, post_snapshot }) => {
+                        let diag_summary = manifest
                             .boot_health_warning
                             .clone()
-                            .or_else(|| m.diagnostics.first().map(|d| format!("{}: {}", d.title, d.explanation)));
+                            .or_else(|| manifest.diagnostics.first().map(|d| format!("{}: {}", d.title, d.explanation)));
                         let _ = tx.send(StreamMsg::Done {
-                            status: m.status,
-                            self_healed: m.self_healed_count,
+                            status: manifest.status,
+                            updated_count: manifest.updated_count,
+                            failed_count: manifest.failed_count,
+                            self_healed: manifest.self_healed_count,
                             diag_summary,
+                            post_snapshot: Some(post_snapshot),
                         });
                     }
                     Err(e) => {
-                        let _ = tx.send(StreamMsg::Error(e.to_string()));
+                        let _ = tx.send(StreamMsg::Error(e));
                     }
                 }
                 return;
             }
-        }
+        let status = if cleanup_fail_count == 0 {
+            "success"
+        } else if cleanup_ok_count > 0 {
+            "partial"
+        } else {
+            "failed"
+        };
         let _ = tx.send(StreamMsg::Done {
-            status: "success".into(),
+            status: status.into(),
+            updated_count: cleanup_ok_count,
+            failed_count: cleanup_fail_count,
             self_healed: 0,
-            diag_summary: None,
+            diag_summary: cleanup_failed_msg,
+            post_snapshot: None,
         });
     });
-    let lbl = if matches!(state.borrow().last_op_was_cleanup, true) {
+    let lbl = if state.borrow().last_op_was_cleanup {
         "Temizleniyor…"
     } else {
         "Temizleniyor ve Güncelleniyor…"
@@ -1161,13 +183,10 @@ fn present_cleanup_dialog(
             }
             grp.add(&exp);
         } else {
-            let row = plain_switch(&cat.title, &sub, cat.default_selected);
             let sw = gtk::Switch::builder()
                 .active(cat.default_selected)
                 .valign(gtk::Align::Center)
                 .build();
-            // Extract inner toggle via switch_row state directly: use ActionRow + Switch for clean access
-            drop(row);
             let arow = plain_row(&cat.title, &sub);
             arow.add_suffix(&sw);
             arow.set_activatable_widget(Some(&sw));
@@ -1208,8 +227,9 @@ fn present_cleanup_dialog(
     dlg.connect_response(None, move |_, resp| match resp {
         "skip" => {
             if let CleanupDialogMode::PreUpdate(ref items) = mode_c {
+                let prev = st_c.borrow().snapshot.clone();
                 st_c.borrow_mut().last_op_was_cleanup = false;
-                spawn_single_or_batch_update(items.clone(), &pol_c, "Güncelleniyor…");
+                spawn_single_or_batch_update(items.clone(), Some(prev), &pol_c, "Güncelleniyor…");
             }
         }
         "apply" => {
@@ -1250,6 +270,7 @@ fn clear_box(b: &gtk::Box) {
 
 fn spawn_single_or_batch_update(
     items: Vec<UpdateItem>,
+    prev_snap: Option<UpdateSnapshot>,
     poller: &Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>,
     op_label: &'static str,
 ) {
@@ -1260,68 +281,47 @@ fn spawn_single_or_batch_update(
     let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
     std::thread::spawn(move || {
         let tx_c = tx.clone();
-        // Pre-check: always perform a fresh verification scan right before updating
-        let _ = tx_c.send(StreamMsg::Chunk(
-            "=== [refit] Güncelleme öncesi son denetim yapılıyor… ===\n".to_string(),
-        ));
-        let pre_snap = scan_all(&HashMap::new());
-        if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
-            let _ = store.save_snapshot(&pre_snap);
-            notify_daemon_snapshot_updated();
-        }
-        let verified_items: Vec<UpdateItem> = pre_snap
-            .items
-            .into_iter()
-            .filter(|i| !i.held && requested_ids.contains(&i.id))
-            .collect();
-
-        if verified_items.is_empty() {
-            let _ = tx_c.send(StreamMsg::Chunk(
-                "=== [refit] Son denetimde bekleyen güncelleme kalmadı (sistem zaten güncel). ===\n".to_string(),
-            ));
-            let _ = tx.send(StreamMsg::Done {
-                status: "already_up_to_date".to_string(),
-                self_healed: 0,
-                diag_summary: None,
-            });
-            return;
-        }
-
-        match execute_updates_streaming("gui", &verified_items, true, |_prov, chunk| {
-            let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
-        }) {
-            Ok(m) => {
-                let diag_summary = m
+        match run_verified_update(
+            "gui",
+            Some(&requested_ids),
+            prev_snap.as_ref(),
+            true,
+            None,
+            |_prov, chunk| {
+                let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
+            },
+            |_| {},
+        ) {
+            Ok(OrchestratedResult::AlreadyUpToDate(snap)) => {
+                let _ = tx.send(StreamMsg::Done {
+                    status: "already_up_to_date".to_string(),
+                    updated_count: 0,
+                    failed_count: 0,
+                    self_healed: 0,
+                    diag_summary: None,
+                    post_snapshot: Some(snap),
+                });
+            }
+            Ok(OrchestratedResult::Completed { manifest, post_snapshot }) => {
+                let diag_summary = manifest
                     .boot_health_warning
                     .clone()
-                    .or_else(|| m.diagnostics.first().map(|d| format!("{}: {}", d.title, d.explanation)));
+                    .or_else(|| manifest.diagnostics.first().map(|d| format!("{}: {}", d.title, d.explanation)));
                 let _ = tx.send(StreamMsg::Done {
-                    status: m.status,
-                    self_healed: m.self_healed_count,
+                    status: manifest.status,
+                    updated_count: manifest.updated_count,
+                    failed_count: manifest.failed_count,
+                    self_healed: manifest.self_healed_count,
                     diag_summary,
+                    post_snapshot: Some(post_snapshot),
                 });
             }
             Err(e) => {
-                let _ = tx.send(StreamMsg::Error(e.to_string()));
+                let _ = tx.send(StreamMsg::Error(e));
             }
         }
     });
     poller(rx, op_label);
-}
-
-fn capture_window_png(win: &adw::ApplicationWindow, out_path: &std::path::Path) -> Result<(), String> {
-    if let Some(parent) = out_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let paintable = gtk::WidgetPaintable::new(Some(win));
-    let w = paintable.intrinsic_width().max(1);
-    let h = paintable.intrinsic_height().max(1);
-    let snap = gtk::Snapshot::new();
-    gdk::prelude::PaintableExt::snapshot(&paintable, &snap, w as f64, h as f64);
-    let node = snap.to_node().ok_or_else(|| "sahne düğümü oluşturulamadı".to_string())?;
-    let renderer = win.renderer().ok_or_else(|| "GSK işleyicisi hazır değil".to_string())?;
-    let tex = renderer.render_texture(&node, None);
-    tex.save_to_png(out_path).map_err(|e| e.to_string())
 }
 
 fn build_ui(
@@ -1374,8 +374,33 @@ fn build_ui(
     };
 
     let init_cat = match initial_view.as_deref() {
+        Some("hardware") => Category::Hardware,
+        Some("system") => Category::System,
+        Some("applications") => Category::Applications,
+        Some("developer") => Category::Developer,
+        Some("themes") => Category::ThemesAndAssets,
+        Some("harmony") => Category::Harmony,
         Some("cleanup") | Some("apps") => Category::AppsAndCleanup,
+        Some("providers") => Category::ProvidersCatalog,
+        Some("history") | Some("checkpoints") => Category::History,
         _ => Category::All,
+    };
+
+    let (cached_checkpoints, cached_runs) = if is_synthetic {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            list_checkpoints(&default_checkpoints_dir(), 30),
+            RefitStore::open(&RefitStore::default_db_path())
+                .ok()
+                .and_then(|s| s.recent_runs(25).ok())
+                .unwrap_or_default(),
+        )
+    };
+    let initial_reboot_reason = if !is_synthetic && initial_snap.reboot_required {
+        describe_reboot_reason()
+    } else {
+        String::new()
     };
 
     let state = Rc::new(RefCell::new(UiState {
@@ -1388,8 +413,13 @@ fn build_ui(
         unchecked_ids: HashSet::new(),
         assets,
         scanning: need_initial_scan,
+        scan_gen: 0,
         applying: false,
         last_op_was_cleanup: false,
+        last_run_banner: None,
+        cached_reboot_reason: initial_reboot_reason,
+        cached_checkpoints,
+        cached_runs,
     }));
 
     let window = adw::ApplicationWindow::builder()
@@ -1653,7 +683,7 @@ fn build_ui(
     {
         let sb_c = sidebar_list.clone();
         snap_btn.connect_clicked(move |_| {
-            if let Some(r) = sb_c.row_at_index(8) {
+            if let Some(r) = sb_c.row_at_index(Category::History.index()) {
                 sb_c.select_row(Some(&r));
             }
         });
@@ -1685,7 +715,7 @@ fn build_ui(
     {
         let sb_c = sidebar_list.clone();
         prov_btn.connect_clicked(move |_| {
-            if let Some(r) = sb_c.row_at_index(7) {
+            if let Some(r) = sb_c.row_at_index(Category::ProvidersCatalog.index()) {
                 sb_c.select_row(Some(&r));
             }
         });
@@ -1931,10 +961,12 @@ fn build_ui(
     bp_narrow.add_setter(&nav_split, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(bp_narrow);
 
-    let trigger_refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-    let render_all_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    type CallbackSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    type PollerFn = Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>;
+    let trigger_refresh_slot: CallbackSlot = Rc::new(RefCell::new(None));
+    let render_all_slot: CallbackSlot = Rc::new(RefCell::new(None));
 
-    let attach_stream_poller: Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)> = {
+    let attach_stream_poller: PollerFn = {
         let state = Rc::clone(&state);
         let log_buf = log_buf.clone();
         let log_view = log_view.clone();
@@ -1947,14 +979,20 @@ fn build_ui(
         let toast_overlay = toast_overlay.clone();
         let banner = banner.clone();
         let tr_slot = Rc::clone(&trigger_refresh_slot);
+        let ra_slot_outer = Rc::clone(&render_all_slot);
 
         let app_window = window.clone();
-        let self_slot: Rc<RefCell<Option<Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)>>>> =
+        let self_slot: Rc<RefCell<Option<PollerFn>>> =
             Rc::new(RefCell::new(None));
         let self_slot_ref = Rc::clone(&self_slot);
 
-        let poller_fn: Rc<dyn Fn(std::sync::mpsc::Receiver<StreamMsg>, &'static str)> = Rc::new(move |rx, op_label| {
-            state.borrow_mut().applying = true;
+        let poller_fn: PollerFn = Rc::new(move |rx, op_label| {
+            {
+                let mut st = state.borrow_mut();
+                st.applying = true;
+                st.last_run_banner = None;
+            }
+            banner.set_revealed(false);
             update_btn.set_sensitive(false);
             update_btn.set_label(op_label);
             progress_lbl.set_label(op_label);
@@ -1973,14 +1011,16 @@ fn build_ui(
             let toast_overlay = toast_overlay.clone();
             let banner = banner.clone();
             let tr_slot = Rc::clone(&tr_slot);
+            let ra_slot_t = Rc::clone(&ra_slot_outer);
             let app_win_t = app_window.clone();
             let self_slot_t = Rc::clone(&self_slot_ref);
 
             glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
                 progress_bar.pulse();
-                while let Ok(msg) = rx.try_recv() {
-                    match msg {
-                        StreamMsg::Chunk(chunk) => {
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(StreamMsg::Chunk(chunk)) => {
                             for line in chunk.lines() {
                                 let t = line.trim();
                                 if t.starts_with("=== [")
@@ -1993,21 +1033,55 @@ fn build_ui(
                             }
                             let mut end = log_buf.end_iter();
                             log_buf.insert(&mut end, &chunk);
+                            if log_buf.char_count() > 262_144 {
+                                let excess = log_buf.char_count() - 196_608;
+                                let mut s_iter = log_buf.start_iter();
+                                let mut e_iter = log_buf.iter_at_offset(excess);
+                                log_buf.delete(&mut s_iter, &mut e_iter);
+                            }
                             log_buf.move_mark(&end_mark, &log_buf.end_iter());
                             log_view.scroll_mark_onscreen(&end_mark);
                         }
-                        StreamMsg::Done {
+                        Ok(StreamMsg::Done {
                             status,
+                            updated_count,
+                            failed_count,
                             self_healed,
                             diag_summary,
-                        } => {
-                            state.borrow_mut().applying = false;
+                            post_snapshot,
+                        }) => {
+                            let has_post = post_snapshot.is_some();
+                            {
+                                let mut st = state.borrow_mut();
+                                st.applying = false;
+                                if let Some(snap) = post_snapshot {
+                                    if snap.reboot_required && st.cached_reboot_reason.is_empty() {
+                                        st.cached_reboot_reason = "Sistem çekirdek veya donanım güncellemesi sonrası yeniden başlatma bekliyor.".into();
+                                    }
+                                    st.snapshot = snap;
+                                }
+                                if status == "success" || status == "already_up_to_date" {
+                                    st.last_run_banner = None;
+                                } else {
+                                    st.last_run_banner = diag_summary.clone().or_else(|| {
+                                        if status == "blocked_lock" {
+                                            Some("Başka bir paket yöneticisi çalışıyor — işlem engellendi.".into())
+                                        } else if status == "failed" {
+                                            Some("Güncelleme başarısız oldu — ayrıntılar için ham çıktıyı inceleyin.".into())
+                                        } else if status == "partial" {
+                                            Some(format!("{updated_count} öğe güncellendi, {failed_count} öğe başarısız oldu."))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                }
+                            }
                             progress_box.set_visible(false);
                             update_btn.set_label("Denetle ve Güncelle");
                             update_btn.set_sensitive(true);
 
-                            if let Some(diag) = diag_summary {
-                                banner.set_title(&diag);
+                            if let Some(ref btxt) = state.borrow().last_run_banner {
+                                banner.set_title(btxt);
                                 banner.set_revealed(true);
                             }
 
@@ -2022,14 +1096,22 @@ fn build_ui(
                                     "Sistem zaten güncel — bekleyen güncelleme kalmadı",
                                 ));
                             } else if status == "success" {
-                                toast_overlay.add_toast(adw::Toast::new(&format!("İşlem başarıyla tamamlandı{heal_note}")));
+                                toast_overlay.add_toast(adw::Toast::new(&format!(
+                                    "İşlem başarıyla tamamlandı ({updated_count} güncellendi){heal_note}"
+                                )));
                             } else if status == "partial" {
                                 toast_overlay.add_toast(adw::Toast::new(&format!(
-                                    "Kısmi uyarılarla tamamlandı{heal_note} — çıktıyı inceleyin"
+                                    "Kısmi tamamlandı: {updated_count} güncellendi, {failed_count} başarısız{heal_note}"
                                 )));
+                            } else if status == "blocked_lock" {
+                                toast_overlay.add_toast(adw::Toast::new(
+                                    "Engellendi: Başka bir paket yöneticisi çalışıyor",
+                                ));
+                            } else if status == "cancelled" {
+                                toast_overlay.add_toast(adw::Toast::new("İşlem iptal edildi"));
                             } else {
                                 toast_overlay.add_toast(adw::Toast::new(
-                                    "İşlem hata verdi veya iptal edildi — tanı raporu hazır",
+                                    "Güncelleme başarısız oldu — tanı raporu hazır",
                                 ));
                             }
                             let app_win_c = app_win_t.clone();
@@ -2041,10 +1123,16 @@ fn build_ui(
                                 s.last_op_was_cleanup = false;
                                 v
                             };
-                            if let Some(ref tr) = *tr_slot.borrow() {
+                            if has_post {
+                                if let Some(ref ra) = *ra_slot_t.borrow() {
+                                    ra();
+                                }
+                            } else if let Some(ref tr) = *tr_slot.borrow() {
                                 tr();
                             }
-                            if !is_cleanup_run && status != "already_up_to_date" {
+                            let allow_post_cleanup = !is_cleanup_run
+                                && (status == "success" || (status == "partial" && updated_count > 0));
+                            if allow_post_cleanup {
                                 let settings_p = state_post.borrow().settings.clone();
                                 if matches!(
                                     settings_p.post_update_cleanup_policy,
@@ -2058,30 +1146,32 @@ fn build_ui(
                                     let win_dlg = app_win_c.clone();
                                     let pol_slot_dlg = Rc::clone(&pol_post_slot);
                                     glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                                        if let Ok(rep) = crx.try_recv() {
-                                            let show = !rep.categories.is_empty()
-                                                || st_dlg.borrow().settings.post_update_cleanup_policy
-                                                    == PostCleanupPolicy::AlwaysAsk;
-                                            if show {
-                                                if let Some(ref pol) = *pol_slot_dlg.borrow() {
-                                                    present_cleanup_dialog(
-                                                        &win_dlg,
-                                                        &rep,
-                                                        CleanupDialogMode::PostUpdate,
-                                                        Rc::clone(&st_dlg),
-                                                        Rc::clone(pol),
-                                                    );
-                                                }
+                                        match crx.try_recv() {
+                                            Ok(rep) => {
+                                                let show = !rep.categories.is_empty()
+                                                    || st_dlg.borrow().settings.post_update_cleanup_policy
+                                                        == PostCleanupPolicy::AlwaysAsk;
+                                                if show
+                                                    && let Some(ref pol) = *pol_slot_dlg.borrow() {
+                                                        present_cleanup_dialog(
+                                                            &win_dlg,
+                                                            &rep,
+                                                            CleanupDialogMode::PostUpdate,
+                                                            Rc::clone(&st_dlg),
+                                                            Rc::clone(pol),
+                                                        );
+                                                    }
+                                                glib::ControlFlow::Break
                                             }
-                                            return glib::ControlFlow::Break;
+                                            Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                                            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                                         }
-                                        glib::ControlFlow::Continue
                                     });
                                 }
                             }
                             return glib::ControlFlow::Break;
                         }
-                        StreamMsg::Error(err) => {
+                        Ok(StreamMsg::Error(err)) => {
                             state.borrow_mut().applying = false;
                             progress_box.set_visible(false);
                             update_btn.set_label("Denetle ve Güncelle");
@@ -2092,7 +1182,20 @@ fn build_ui(
                             }
                             return glib::ControlFlow::Break;
                         }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
                     }
+                }
+                if disconnected {
+                    state.borrow_mut().applying = false;
+                    progress_box.set_visible(false);
+                    update_btn.set_label("Denetle ve Güncelle");
+                    update_btn.set_sensitive(true);
+                    toast_overlay.add_toast(adw::Toast::new("Arka plan işlemi beklenmedik şekilde sonlandı"));
+                    return glib::ControlFlow::Break;
                 }
                 glib::ControlFlow::Continue
             });
@@ -2101,7 +1204,8 @@ fn build_ui(
         poller_fn
     };
 
-    let render_detail: Rc<dyn Fn(Option<&UpdateItem>)> = {
+    type DetailRenderer = Rc<dyn Fn(Option<&UpdateItem>)>;
+    let render_detail: DetailRenderer = {
         let detail_box = detail_box.clone();
         let state = Rc::clone(&state);
         let poller = Rc::clone(&attach_stream_poller);
@@ -2198,8 +1302,13 @@ fn build_ui(
                     .build();
                 let item_clone = item.clone();
                 let poller_c = Rc::clone(&poller);
+                let st_single = Rc::clone(&state);
                 single_btn.connect_clicked(move |_| {
-                    spawn_single_or_batch_update(vec![item_clone.clone()], &poller_c, "Tekil Güncelleniyor…");
+                    if st_single.borrow().applying {
+                        return;
+                    }
+                    let prev = st_single.borrow().snapshot.clone();
+                    spawn_single_or_batch_update(vec![item_clone.clone()], Some(prev), &poller_c, "Tekil Güncelleniyor…");
                 });
                 insert_clean_flow_child(&act_flow, &single_btn);
             }
@@ -2230,6 +1339,13 @@ fn build_ui(
                         if let Some(it) = s.snapshot.items.iter_mut().find(|x| x.id == id_p) {
                             it.held = pinned;
                         }
+                        let snap_sync = s.snapshot.clone();
+                        std::thread::spawn(move || {
+                            if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                                let _ = store.save_snapshot(&snap_sync);
+                                notify_daemon_snapshot_updated();
+                            }
+                        });
                         pinned
                     };
                     to_p.add_toast(adw::Toast::new(&format!(
@@ -2343,17 +1459,8 @@ fn build_ui(
             let snap = &st.snapshot;
             let q = st.query.to_lowercase();
 
-            let (checkpoints, runs) = if is_synthetic {
-                (Vec::new(), Vec::new())
-            } else {
-                (
-                    list_checkpoints(&default_checkpoints_dir(), 30),
-                    RefitStore::open(&RefitStore::default_db_path())
-                        .ok()
-                        .and_then(|s| s.recent_runs(25).ok())
-                        .unwrap_or_default(),
-                )
-            };
+            let checkpoints = st.cached_checkpoints.clone();
+            let runs = st.cached_runs.clone();
 
             for (cat, badge) in &cat_badges {
                 let (label_opt, pill_cls, tip): (Option<String>, &str, String) = match *cat {
@@ -2430,6 +1537,18 @@ fn build_ui(
                             format!("Bu sistemde {det} paket yöneticisi kurulu (toplam {} desteklenir)", snap.provider_catalog.len()),
                         )
                     }
+                    Category::AppsAndCleanup => {
+                        let cnt = snap.cleanup_report.categories.len() + snap.upstream_advisories.len();
+                        (
+                            (cnt > 0).then(|| cnt.to_string()),
+                            if snap.cleanup_report.recommends_pre_cleanup { "refit-pill-hw" } else { "refit-pill-muted" },
+                            format!(
+                                "{} temizlik kategorisi · {} yukarı akış uyarısı",
+                                snap.cleanup_report.categories.len(),
+                                snap.upstream_advisories.len()
+                            ),
+                        )
+                    }
                     Category::History => {
                         let total_hist = checkpoints.len() + runs.len();
                         (
@@ -2463,7 +1582,15 @@ fn build_ui(
                 banner.set_title(warn);
                 banner.set_revealed(true);
             } else if snap.reboot_required {
-                banner.set_title(&describe_reboot_reason());
+                let rb_msg = if st.cached_reboot_reason.is_empty() {
+                    "Yeniden başlatma gerekli"
+                } else {
+                    st.cached_reboot_reason.as_str()
+                };
+                banner.set_title(rb_msg);
+                banner.set_revealed(true);
+            } else if let Some(ref btxt) = st.last_run_banner {
+                banner.set_title(btxt);
                 banner.set_revealed(true);
             } else if !st.applying {
                 banner.set_revealed(false);
@@ -2593,7 +1720,11 @@ fn build_ui(
                     snap.hardware_audit.driver_diagnostics.len()
                 ));
                 summary_lbl.set_label("Ekran DRM/EDID, GPU VRAM/PCIe, NVMe FW, USB 2.4GHz ve Bluetooth telemetrisi");
-                update_btn.set_sensitive(!st.applying && !hw_updates.is_empty() && snap.preflight.ok);
+                let active_hw_count = hw_updates
+                    .iter()
+                    .filter(|i| !i.held && !st.unchecked_ids.contains(&i.id))
+                    .count();
+                update_btn.set_sensitive(!st.applying && active_hw_count > 0 && snap.preflight.ok);
 
                 let tog_grp = adw::PreferencesGroup::builder()
                     .title("Donanım ve Sürücü Denetim Kontrolleri")
@@ -2785,7 +1916,11 @@ fn build_ui(
                 summary_lbl.set_label(
                     "Seçili ve kurulu tüm ikon, özel boyutlu imleç (14px vb.), tema ve yazı tipleri denetlenir",
                 );
-                update_btn.set_sensitive(!st.applying && !theme_upd_items.is_empty());
+                let active_theme_count = theme_upd_items
+                    .iter()
+                    .filter(|i| !i.held && !st.unchecked_ids.contains(&i.id))
+                    .count();
+                update_btn.set_sensitive(!st.applying && active_theme_count > 0);
 
                 // Pending Theme/Icon/Cursor Updates Banner Card if any!
                 if !theme_upd_items.is_empty() {
@@ -2811,9 +1946,15 @@ fn build_ui(
                             .build();
                         let one_clone = t_item.clone();
                         let poller_c = Rc::clone(&attach_poller);
+                        let st_one = Rc::clone(&state);
                         apply_one_btn.connect_clicked(move |_| {
+                            if st_one.borrow().applying {
+                                return;
+                            }
+                            let prev = st_one.borrow().snapshot.clone();
                             spawn_single_or_batch_update(
                                 vec![one_clone.clone()],
+                                Some(prev),
                                 &poller_c,
                                 "Tema / İmleç Güncelleniyor…",
                             );
@@ -2907,8 +2048,8 @@ fn build_ui(
 
                         // Direct 1-click "Şimdi Güncelle" button if an executable update item matches!
                         let mut added_action_btn = false;
-                        if let Some(ref uid) = th.update_item_id {
-                            if let Some(matched_item) = snap.items.iter().find(|i| &i.id == uid).cloned() {
+                        if let Some(ref uid) = th.update_item_id
+                            && let Some(matched_item) = snap.items.iter().find(|i| &i.id == uid).cloned() {
                                 let upd_now = gtk::Button::builder()
                                     .label("Denetle ve Güncelle")
                                     .tooltip_text("Önce son kez denetler, ardından günceller ve sonucu doğrular")
@@ -2917,9 +2058,15 @@ fn build_ui(
                                     .sensitive(!st.applying)
                                     .build();
                                 let poller_c = Rc::clone(&attach_poller);
+                                let st_upd = Rc::clone(&state);
                                 upd_now.connect_clicked(move |_| {
+                                    if st_upd.borrow().applying {
+                                        return;
+                                    }
+                                    let prev = st_upd.borrow().snapshot.clone();
                                     spawn_single_or_batch_update(
                                         vec![matched_item.clone()],
+                                        Some(prev),
                                         &poller_c,
                                         "Tema / İmleç Güncelleniyor…",
                                     );
@@ -2927,7 +2074,6 @@ fn build_ui(
                                 exp.add_suffix(&upd_now);
                                 added_action_btn = true;
                             }
-                        }
 
                         if !added_action_btn {
                             if th.update_available {
@@ -3032,7 +2178,13 @@ fn build_ui(
                                 .css_classes(["flat"])
                                 .build();
                             let tname = th.active_name.clone();
-                            let prefill = th.suggested_upstream_url.clone().unwrap_or_default();
+                            let prefill = st
+                                .settings
+                                .custom_theme_urls
+                                .get(&th.active_name)
+                                .cloned()
+                                .or_else(|| th.suggested_upstream_url.clone())
+                                .unwrap_or_default();
                             let st_u = Rc::clone(&state);
                             let tr_u = Rc::clone(&tr_slot_r);
                             let to_u = toast_h.clone();
@@ -3052,7 +2204,7 @@ fn build_ui(
                                 dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
 
                                 let tname_i = tname.clone();
-                                let st_i = Rc::clone(&state_clone_helper(&st_u));
+                                let st_i = Rc::clone(&st_u);
                                 let tr_i = Rc::clone(&tr_u);
                                 let to_i = to_u.clone();
                                 dlg.connect_response(None, move |_, resp| {
@@ -3145,7 +2297,7 @@ fn build_ui(
 
                 let clean_grp = adw::PreferencesGroup::builder()
                     .title("Gereksiz Dosyalar ve Disk Bakımı")
-                    .description(&format!(
+                    .description(format!(
                         "Güvenli temizlenebilir: {} · Dikkatli seçim (yetim/günlük): {} · Pacman geri dönüşü için son {} sürüm korunur.",
                         format_bytes(cr.total_safe_bytes),
                         format_bytes(cr.total_caution_bytes),
@@ -3259,18 +2411,36 @@ fn build_ui(
                         let aid = app.id.clone();
                         let toast_c = toast_h.clone();
                         let tr_c = Rc::clone(&tr_slot_r);
-                        fix_btn.connect_clicked(move |_| {
-                            match repair_app_desktop_entries(&aid) {
-                                Ok(msg) => {
-                                    toast_c.add_toast(adw::Toast::new(&msg));
-                                    if let Some(ref tr) = *tr_c.borrow() {
+                        fix_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            let aid_bg = aid.clone();
+                            let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(repair_app_desktop_entries(&aid_bg).map_err(|e| e.to_string()));
+                            });
+                            let toast_i = toast_c.clone();
+                            let tr_i = Rc::clone(&tr_c);
+                            let btn_i = btn.clone();
+                            glib::timeout_add_local(std::time::Duration::from_millis(60), move || match rx.try_recv() {
+                                Ok(Ok(msg)) => {
+                                    btn_i.set_sensitive(true);
+                                    toast_i.add_toast(adw::Toast::new(&msg));
+                                    if let Some(ref tr) = *tr_i.borrow() {
                                         tr();
                                     }
+                                    glib::ControlFlow::Break
                                 }
-                                Err(e) => {
-                                    toast_c.add_toast(adw::Toast::new(&format!("Onarılamadı: {e}")));
+                                Ok(Err(e)) => {
+                                    btn_i.set_sensitive(true);
+                                    toast_i.add_toast(adw::Toast::new(&format!("Onarılamadı: {e}")));
+                                    glib::ControlFlow::Break
                                 }
-                            }
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    btn_i.set_sensitive(true);
+                                    glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                            });
                         });
                         exp.add_suffix(&fix_btn);
                     }
@@ -3290,7 +2460,7 @@ fn build_ui(
                         let toast_c = toast_h.clone();
                         bind_btn.connect_clicked(move |_| {
                             let dlg = adw::AlertDialog::builder()
-                                .heading(&format!("{aname} — Upstream Kaynak URL"))
+                                .heading(format!("{aname} — Upstream Kaynak URL"))
                                 .body("GitHub/GitLab depo URL'sini girin (ör. https://github.com/sahip/depo):")
                                 .build();
                             let entry = gtk::Entry::builder()
@@ -3451,22 +2621,29 @@ fn build_ui(
                                 let tr_i = Rc::clone(&tr_c);
                                 let btn_i = btn.clone();
                                 glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                                    if let Ok(res) = rx.try_recv() {
-                                        btn_i.set_sensitive(true);
-                                        match res {
-                                            Ok(msg) => {
-                                                to_i.add_toast(adw::Toast::new(&msg));
-                                                if let Some(ref tr) = *tr_i.borrow() {
-                                                    tr();
+                                    match rx.try_recv() {
+                                        Ok(res) => {
+                                            btn_i.set_sensitive(true);
+                                            match res {
+                                                Ok(msg) => {
+                                                    to_i.add_toast(adw::Toast::new(&msg));
+                                                    if let Some(ref tr) = *tr_i.borrow() {
+                                                        tr();
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    to_i.add_toast(adw::Toast::new(&format!("İşlem tamamlanamadı: {e}")));
                                                 }
                                             }
-                                            Err(e) => {
-                                                to_i.add_toast(adw::Toast::new(&format!("İşlem tamamlanamadı: {e}")));
-                                            }
+                                            glib::ControlFlow::Break
                                         }
-                                        return glib::ControlFlow::Break;
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                            btn_i.set_sensitive(true);
+                                            to_i.add_toast(adw::Toast::new("Sistem uyum düzeltmesi beklenmedik şekilde sonlandı"));
+                                            glib::ControlFlow::Break
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                                     }
-                                    glib::ControlFlow::Continue
                                 });
                             });
                             exp.add_suffix(&fix_btn);
@@ -3610,7 +2787,8 @@ fn build_ui(
                 }
                 pol_grp.add(&post_row);
 
-                let add_policy_switch = |title: &str, sub: &str, val: bool, on_toggle: Box<dyn Fn(&mut RefitSettings, bool)>| {
+                type PolicyToggleFn = Box<dyn Fn(&mut RefitSettings, bool)>;
+                let add_policy_switch = |title: &str, sub: &str, val: bool, on_toggle: PolicyToggleFn| {
                     let row = plain_switch(title, sub, val);
                     let st_c = Rc::clone(&state);
                     row.connect_active_notify(move |r| {
@@ -3697,7 +2875,7 @@ fn build_ui(
                                 .build();
                             let pid = p.id.clone();
                             let st_c = Rc::clone(&state);
-                            let tr_c = Rc::clone(&tr_slot_r);
+                            let ra_c = Rc::clone(&ra_slot_r);
                             sw.connect_state_set(move |_, active| {
                                 {
                                     let mut s = st_c.borrow_mut();
@@ -3705,9 +2883,12 @@ fn build_ui(
                                     let _ = s.settings.save();
                                     s.snapshot.provider_catalog = probe_all_providers(&s.settings);
                                 }
-                                if let Some(ref tr) = *tr_c.borrow() {
-                                    tr();
-                                }
+                                let ra_idle = Rc::clone(&ra_c);
+                                glib::idle_add_local_once(move || {
+                                    if let Some(ref ra) = *ra_idle.borrow() {
+                                        ra();
+                                    }
+                                });
                                 glib::Propagation::Proceed
                             });
                             exp.add_suffix(&sw);
@@ -3825,53 +3006,77 @@ fn build_ui(
                         let cp_clone = cp.clone();
                         let win_c = win_for_dlg.clone();
                         let poller = Rc::clone(&attach_poller);
-                        rb_btn.connect_clicked(move |_| {
-                            let pkexec = refit_core::preflight::resolve_pkexec_path();
-                            let plan = build_rollback_plan(&cp_clone, &pkexec);
-                            let steps_preview = if plan.is_empty() {
-                                "Bu noktada yerel önbellekte geri alınabilir arşiv/sürüm kalmamış.".to_string()
-                            } else {
-                                plan.iter().map(|(lbl, _)| format!("• {lbl}")).collect::<Vec<_>>().join("\n")
-                            };
-                            let dlg = adw::AlertDialog::builder()
-                                .heading("Geri Dönüş Noktasını Uygula?")
-                                .body(format!(
-                                    "Seçili nokta: {}\n\nUygulanacak adımlar:\n{}",
-                                    cp_clone.checkpoint_id, steps_preview
-                                ))
-                                .build();
-                            dlg.add_response("cancel", "İptal");
-                            if !plan.is_empty() {
-                                dlg.add_response("rollback", "Bu Noktaya Geri Dön");
-                                dlg.set_response_appearance("rollback", adw::ResponseAppearance::Destructive);
-                            }
-                            let cp_id = cp_clone.checkpoint_id.clone();
-                            let poller_i = Rc::clone(&poller);
-                            dlg.connect_response(None, move |_, resp| {
-                                if resp == "rollback" {
-                                    let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
-                                    let id_t = cp_id.clone();
-                                    std::thread::spawn(move || {
-                                        let tx_c = tx.clone();
-                                        match execute_rollback_streaming(&id_t, |_prov, chunk| {
-                                            let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
-                                        }) {
-                                            Ok(m) => {
-                                                let _ = tx.send(StreamMsg::Done {
-                                                    status: m.status,
-                                                    self_healed: 0,
-                                                    diag_summary: None,
-                                                });
-                                            }
-                                            Err(e) => {
-                                                let _ = tx.send(StreamMsg::Error(e.to_string()));
-                                            }
+                        rb_btn.connect_clicked(move |btn| {
+                            btn.set_sensitive(false);
+                            let cp_bg = cp_clone.clone();
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let pkexec = refit_core::preflight::resolve_pkexec_path();
+                                let plan = build_rollback_plan(&cp_bg, &pkexec);
+                                let _ = tx.send(plan);
+                            });
+                            let cp_dlg = cp_clone.clone();
+                            let win_d = win_c.clone();
+                            let pol_d = Rc::clone(&poller);
+                            let btn_d = btn.clone();
+                            glib::timeout_add_local(std::time::Duration::from_millis(60), move || match rx.try_recv() {
+                                Ok(plan) => {
+                                    btn_d.set_sensitive(true);
+                                    let steps_preview = if plan.is_empty() {
+                                        "Bu noktada yerel önbellekte geri alınabilir arşiv/sürüm kalmamış.".to_string()
+                                    } else {
+                                        plan.iter().map(|(lbl, _)| format!("• {lbl}")).collect::<Vec<_>>().join("\n")
+                                    };
+                                    let dlg = adw::AlertDialog::builder()
+                                        .heading("Geri Dönüş Noktasını Uygula?")
+                                        .body(format!(
+                                            "Seçili nokta: {}\n\nUygulanacak adımlar:\n{}",
+                                            cp_dlg.checkpoint_id, steps_preview
+                                        ))
+                                        .build();
+                                    dlg.add_response("cancel", "İptal");
+                                    if !plan.is_empty() {
+                                        dlg.add_response("rollback", "Bu Noktaya Geri Dön");
+                                        dlg.set_response_appearance("rollback", adw::ResponseAppearance::Destructive);
+                                    }
+                                    let cp_id = cp_dlg.checkpoint_id.clone();
+                                    let poller_i = Rc::clone(&pol_d);
+                                    dlg.connect_response(None, move |_, resp| {
+                                        if resp == "rollback" {
+                                            let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
+                                            let id_t = cp_id.clone();
+                                            std::thread::spawn(move || {
+                                                let tx_c = tx.clone();
+                                                match execute_rollback_streaming(&id_t, |_prov, chunk| {
+                                                    let _ = tx_c.send(StreamMsg::Chunk(chunk.to_string()));
+                                                }) {
+                                                    Ok(m) => {
+                                                        let _ = tx.send(StreamMsg::Done {
+                                                            status: m.status,
+                                                            updated_count: m.updated_count,
+                                                            failed_count: m.failed_count,
+                                                            self_healed: 0,
+                                                            diag_summary: None,
+                                                            post_snapshot: None,
+                                                        });
+                                                    }
+                                                    Err(e) => {
+                                                        let _ = tx.send(StreamMsg::Error(e.to_string()));
+                                                    }
+                                                }
+                                            });
+                                            poller_i(rx, "Geri Dönülüyor…");
                                         }
                                     });
-                                    poller_i(rx, "Geri Dönülüyor…");
+                                    dlg.present(Some(&win_d));
+                                    glib::ControlFlow::Break
                                 }
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    btn_d.set_sensitive(true);
+                                    glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                             });
-                            dlg.present(Some(&win_c));
                         });
                         row.add_suffix(&rb_btn);
                         cp_grp.add(&row);
@@ -3927,9 +3132,38 @@ fn build_ui(
                         let bs_v = bs_h.clone();
                         view_btn.connect_clicked(move |_| {
                             let p = default_runs_dir().join(&run_id_v).join("raw.log");
-                            let content = fs::read_to_string(&p).unwrap_or_else(|_| "Ham log dosyası bulunamadı.".into());
-                            lb_v.set_text(&content);
+                            lb_v.set_text("Ham log yükleniyor…");
                             bs_v.set_open(true);
+                            let (tx, rx) = std::sync::mpsc::channel::<String>();
+                            std::thread::spawn(move || {
+                                let content = match fs::metadata(&p) {
+                                    Ok(meta) => {
+                                        let len = meta.len();
+                                        let offset = len.saturating_sub(65536);
+                                        match refit_core::rawlog::read_log_slice(&p, offset, 65536) {
+                                            Ok(s) => {
+                                                if offset > 0 {
+                                                    format!("[… önceki çıktılar kısaltıldı, son 64 KiB …]\n{s}")
+                                                } else {
+                                                    s
+                                                }
+                                            }
+                                            Err(_) => "Ham log okunamadı.".into(),
+                                        }
+                                    }
+                                    Err(_) => "Ham log dosyası bulunamadı.".into(),
+                                };
+                                let _ = tx.send(content);
+                            });
+                            let lb_i = lb_v.clone();
+                            glib::timeout_add_local(std::time::Duration::from_millis(50), move || match rx.try_recv() {
+                                Ok(txt) => {
+                                    lb_i.set_text(&txt);
+                                    glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => glib::ControlFlow::Break,
+                                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                            });
                         });
 
                         let rep_btn = gtk::Button::builder()
@@ -3942,12 +3176,11 @@ fn build_ui(
                         let to_r = toast_h.clone();
                         rep_btn.connect_clicked(move |_| {
                             let dir = default_runs_dir().join(&run_id_r);
-                            if let Ok(md) = export_bug_report(&dir, true) {
-                                if let Some(disp) = gdk::Display::default() {
+                            if let Ok(md) = export_bug_report(&dir, true)
+                                && let Some(disp) = gdk::Display::default() {
                                     disp.clipboard().set_text(&md);
                                     to_r.add_toast(adw::Toast::new("Gizlilik maskeli rapor panoya kopyalandı"));
                                 }
-                            }
                         });
 
                         row.add_suffix(&view_btn);
@@ -4004,7 +3237,7 @@ fn build_ui(
                             snap.detected_providers.len().max(det_prov_cnt),
                             snap.scan_duration_ms
                         ),
-                        7, // Paket Yöneticileri index
+                        Category::ProvidersCatalog.index() as usize,
                     ),
                     (
                         "emblem-default-symbolic",
@@ -4019,7 +3252,7 @@ fn build_ui(
                             format!("Sistem Uyumu: {} Kontrol Tamam", snap.harmony_report.ok_count)
                         },
                         "Ekran yenileme hızı, GPU, imleç ve çekirdek uyumu".to_string(),
-                        6, // Sistem Uyumu index
+                        Category::Harmony.index() as usize,
                     ),
                     (
                         "preferences-desktop-appearance-symbolic",
@@ -4029,7 +3262,7 @@ fn build_ui(
                         } else {
                             format!("{} ikon, imleç ve tema paketi izleniyor", snap.active_themes.len())
                         },
-                        5, // İkon, Tema ve Fontlar index
+                        Category::ThemesAndAssets.index() as usize,
                     ),
                     (
                         "computer-symbolic",
@@ -4047,7 +3280,7 @@ fn build_ui(
                                 .unwrap_or("Otomatik yedek hazır"),
                             checkpoints.len()
                         ),
-                        1, // Donanım ve Sürücüler index
+                        Category::Hardware.index() as usize,
                     ),
                 ];
 
@@ -4181,11 +3414,20 @@ fn build_ui(
                         } else {
                             s.unchecked_ids.insert(id_c.clone());
                         }
+                        let q_low = s.query.to_lowercase();
                         let sel_now = s
                             .snapshot
                             .items
                             .iter()
-                            .filter(|i| s.category.matches(i) && !i.held && !s.unchecked_ids.contains(&i.id))
+                            .filter(|i| {
+                                s.category.matches(i)
+                                    && (q_low.is_empty()
+                                        || i.display_name.to_lowercase().contains(&q_low)
+                                        || i.raw_name.to_lowercase().contains(&q_low)
+                                        || i.provider.to_lowercase().contains(&q_low))
+                                    && !i.held
+                                    && !s.unchecked_ids.contains(&i.id)
+                            })
                             .count();
                         sum_c.set_label(&format!("{sel_now} / {total_filtered} güncelleme seçili"));
                         upd_c.set_sensitive(!s.applying && sel_now > 0 && pref_ok);
@@ -4274,39 +3516,72 @@ fn build_ui(
         let refresh_btn_c = refresh_btn.clone();
         Rc::new(move || {
             refresh_btn_c.set_sensitive(false);
-            state.borrow_mut().scanning = true;
+            let my_gen = {
+                let mut s = state.borrow_mut();
+                s.scanning = true;
+                s.scan_gen = s.scan_gen.wrapping_add(1);
+                s.scan_gen
+            };
             render_all();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let snap = scan_all(&HashMap::new());
+                let rb_reason = if snap.reboot_required {
+                    describe_reboot_reason()
+                } else {
+                    String::new()
+                };
+                let mut runs = Vec::new();
                 if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
                     let _ = store.save_snapshot(&snap);
+                    runs = store.recent_runs(25).unwrap_or_default();
                     notify_daemon_snapshot_updated();
                 }
-                let _ = tx.send(snap);
+                let cps = list_checkpoints(&default_checkpoints_dir(), 30);
+                let _ = tx.send((snap, cps, runs, rb_reason));
             });
             let state = Rc::clone(&state);
             let render_all = Rc::clone(&render_all);
             let toast_overlay = toast_overlay.clone();
             let refresh_btn_inner = refresh_btn_c.clone();
             glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                if let Ok(snap) = rx.try_recv() {
-                    let count = snap.items.len();
-                    let prov_count = snap.detected_providers.len();
-                    {
-                        let mut s = state.borrow_mut();
-                        s.settings = RefitSettings::load();
-                        s.snapshot = snap;
-                        s.scanning = false;
+                match rx.try_recv() {
+                    Ok((snap, cps, runs, rb_reason)) => {
+                        let count = snap.items.len();
+                        let prov_count = snap.detected_providers.len();
+                        let stale = {
+                            let mut s = state.borrow_mut();
+                            if s.scan_gen != my_gen {
+                                true
+                            } else {
+                                s.settings = RefitSettings::load();
+                                s.snapshot = snap;
+                                s.cached_reboot_reason = rb_reason;
+                                s.cached_checkpoints = cps;
+                                s.cached_runs = runs;
+                                s.scanning = false;
+                                false
+                            }
+                        };
+                        if !stale {
+                            render_all();
+                            refresh_btn_inner.set_sensitive(true);
+                            toast_overlay.add_toast(adw::Toast::new(&format!(
+                                "{count} güncelleme · {prov_count} aktif sağlayıcı denetlendi"
+                            )));
+                        }
+                        glib::ControlFlow::Break
                     }
-                    render_all();
-                    refresh_btn_inner.set_sensitive(true);
-                    toast_overlay.add_toast(adw::Toast::new(&format!(
-                        "{count} güncelleme · {prov_count} aktif sağlayıcı denetlendi"
-                    )));
-                    return glib::ControlFlow::Break;
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        if state.borrow().scan_gen == my_gen {
+                            state.borrow_mut().scanning = false;
+                            refresh_btn_inner.set_sensitive(true);
+                            toast_overlay.add_toast(adw::Toast::new("Tarama iş parçacığı beklenmedik şekilde sonlandı"));
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                 }
-                glib::ControlFlow::Continue
             });
         })
     };
@@ -4318,22 +3593,33 @@ fn build_ui(
         let render_all = Rc::clone(&render_all);
         let nav_split = nav_split.clone();
         sidebar_list.connect_row_selected(move |_, row| {
-            if let Some(r) = row {
-                if let Some(&cat) = ALL_CATEGORIES.get(r.index() as usize) {
+            if let Some(r) = row
+                && let Some(&cat) = ALL_CATEGORIES.get(r.index() as usize) {
                     state.borrow_mut().category = cat;
                     render_all();
                     nav_split.set_show_content(true);
                 }
-            }
         });
     }
 
     {
         let state = Rc::clone(&state);
         let render_all = Rc::clone(&render_all);
+        let debounce_slot: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
         search_entry.connect_search_changed(move |entry| {
-            state.borrow_mut().query = entry.text().to_string();
-            render_all();
+            if let Some(prev) = debounce_slot.borrow_mut().take() {
+                prev.remove();
+            }
+            let st_i = Rc::clone(&state);
+            let ra_i = Rc::clone(&render_all);
+            let entry_i = entry.clone();
+            let slot_i = Rc::clone(&debounce_slot);
+            let sid = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                *slot_i.borrow_mut() = None;
+                st_i.borrow_mut().query = entry_i.text().to_string();
+                ra_i();
+            });
+            *debounce_slot.borrow_mut() = Some(sid);
         });
     }
 
@@ -4390,6 +3676,7 @@ fn build_ui(
                         {
                             let mut s = state.borrow_mut();
                             s.assets.push(spec);
+                            dedup_assets(&mut s.assets);
                             let _ = save_assets_config(&assets_config_path(), &s.assets);
                         }
                         tr_add();
@@ -4415,6 +3702,7 @@ fn build_ui(
                 if st.applying {
                     return;
                 }
+                let q_low = st.query.to_lowercase();
                 let items: Vec<UpdateItem> = st
                     .snapshot
                     .items
@@ -4426,7 +3714,11 @@ fn build_ui(
                             Category::System | Category::Applications | Category::Developer => st.category.matches(i),
                             _ => true,
                         };
-                        cat_ok && !i.held && !st.unchecked_ids.contains(&i.id)
+                        let q_ok = q_low.is_empty()
+                            || i.display_name.to_lowercase().contains(&q_low)
+                            || i.raw_name.to_lowercase().contains(&q_low)
+                            || i.provider.to_lowercase().contains(&q_low);
+                        cat_ok && q_ok && !i.held && !st.unchecked_ids.contains(&i.id)
                     })
                     .cloned()
                     .collect();
@@ -4450,8 +3742,9 @@ fn build_ui(
                     Rc::clone(&poller),
                 );
             } else {
+                let prev = state.borrow().snapshot.clone();
                 state.borrow_mut().last_op_was_cleanup = false;
-                spawn_single_or_batch_update(selected, &poller, "Güncelleniyor…");
+                spawn_single_or_batch_update(selected, Some(prev), &poller, "Güncelleniyor…");
             }
         });
     }
@@ -4463,25 +3756,10 @@ fn build_ui(
                 toast_overlay.add_toast(adw::Toast::new("refit-tui bulunamadı"));
                 return;
             };
-            for (term, flag) in [
-                ("xdg-terminal-exec", None),
-                ("ptyxis", Some("--")),
-                ("kgx", Some("-e")),
-                ("ghostty", Some("-e")),
-                ("gnome-terminal", Some("--")),
-                ("alacritty", Some("-e")),
-                ("kitty", Some("--")),
-            ] {
-                if let Some(tbin) = refit_core::preflight::find_in_path(term) {
-                    let mut cmd = std::process::Command::new(tbin);
-                    if let Some(f) = flag {
-                        cmd.arg(f);
-                    }
-                    if cmd.arg(&tui_bin).spawn().is_ok() {
-                        return;
-                    }
+            if let Some(argv) = refit_core::util::resolve_terminal_argv(&tui_bin)
+                && std::process::Command::new(&argv[0]).args(&argv[1..]).spawn().is_ok() {
+                    return;
                 }
-            }
             toast_overlay.add_toast(adw::Toast::new("Uyumlu bir terminal öykünücüsü bulunamadı"));
         });
     }
@@ -4531,7 +3809,7 @@ fn build_ui(
             let _ = capture_window_png(&win_s, &out_dir.join("01-overview-split.png"));
 
             // 2: Themes, Icons & Xcursor 14px Observatory
-            if let Some(r) = sb_s.row_at_index(5) {
+            if let Some(r) = sb_s.row_at_index(Category::ThemesAndAssets.index()) {
                 sb_s.select_row(Some(&r));
             }
             let win_s2 = win_s.clone();
@@ -4543,7 +3821,7 @@ fn build_ui(
                 let _ = capture_window_png(&win_s2, &dir2.join("02-themes-xcursor.png"));
 
                 // 3: Hardware & Low-Level Telemetry
-                if let Some(r) = sb_s2.row_at_index(1) {
+                if let Some(r) = sb_s2.row_at_index(Category::Hardware.index()) {
                     sb_s2.select_row(Some(&r));
                 }
                 let win_s3 = win_s2.clone();
@@ -4555,7 +3833,7 @@ fn build_ui(
                     let _ = capture_window_png(&win_s3, &dir3.join("03-hardware-telemetry.png"));
 
                     // 4: 28-Rule System Harmony Matrix
-                    if let Some(r) = sb_s3.row_at_index(6) {
+                    if let Some(r) = sb_s3.row_at_index(Category::Harmony.index()) {
                         sb_s3.select_row(Some(&r));
                     }
                     let win_s4 = win_s3.clone();
@@ -4566,8 +3844,8 @@ fn build_ui(
                     glib::timeout_add_local_once(std::time::Duration::from_millis(260), move || {
                         let _ = capture_window_png(&win_s4, &dir4.join("04-system-harmony.png"));
 
-                        // 5: 42-Provider Catalog
-                        if let Some(r) = sb_s4.row_at_index(7) {
+                        // 5: 44-Provider Catalog
+                        if let Some(r) = sb_s4.row_at_index(Category::ProvidersCatalog.index()) {
                             sb_s4.select_row(Some(&r));
                         }
                         let win_s5 = win_s4.clone();
@@ -4579,7 +3857,7 @@ fn build_ui(
                             let _ = capture_window_png(&win_s5, &dir5.join("05-providers-catalog.png"));
 
                             // 6: Live 4 KiB Raw Log & Self-Healing Drawer
-                            if let Some(r) = sb_s5.row_at_index(0) {
+                            if let Some(r) = sb_s5.row_at_index(Category::All.index()) {
                                 sb_s5.select_row(Some(&r));
                             }
                             lb_s5.set_text(concat!(
@@ -4645,10 +3923,6 @@ fn build_ui(
             });
         });
     }
-}
-
-fn state_clone_helper<T>(rc: &Rc<T>) -> Rc<T> {
-    Rc::clone(rc)
 }
 
 fn main() -> glib::ExitCode {

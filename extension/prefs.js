@@ -51,13 +51,17 @@ const PREFS_CSS = `
 
 const esc = s => GLib.markup_escape_text(String(s ?? ''), -1);
 
-function ensurePrefsCss() {
+function ensurePrefsCss(window) {
     const display = Gdk.Display.get_default();
     if (!display)
         return;
     const provider = new Gtk.CssProvider();
     provider.load_from_string(PREFS_CSS);
     Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+    window?.connect('close-request', () => {
+        Gtk.StyleContext.remove_provider_for_display(display, provider);
+        return false;
+    });
 }
 
 function makePill(kind, text) {
@@ -102,28 +106,15 @@ function findBin(name) {
     return null;
 }
 
-const ALL_42_PROVIDERS = [
+const SUPPORTED_PROVIDERS = [
     ['pacman', 'Pacman (Arch / CachyOS / Manjaro)', ['checkupdates', 'pacman']],
     ['paru', 'Paru (AUR)', ['paru']],
     ['yay', 'Yay (AUR)', ['yay']],
     ['pikaur', 'Pikaur (AUR)', ['pikaur']],
-    ['apt', 'APT (Debian / Ubuntu / Mint)', ['apt', 'apt-get']],
-    ['dnf5', 'DNF5 (Fedora / Nobara)', ['dnf5']],
-    ['dnf', 'DNF4 / YUM (RHEL / Alma / Rocky)', ['dnf']],
-    ['rpm-ostree', 'rpm-ostree (Silverblue / Bazzite)', ['rpm-ostree']],
-    ['bootc', 'bootc (Bootable Containers)', ['bootc']],
-    ['zypper', 'Zypper (openSUSE)', ['zypper']],
-    ['xbps', 'XBPS (Void Linux)', ['xbps-install']],
-    ['apk', 'APK (Alpine / Chimera)', ['apk']],
-    ['emerge', 'Portage / Emerge (Gentoo)', ['emerge']],
-    ['eopkg', 'eopkg (Solus)', ['eopkg']],
-    ['nixos', 'NixOS (nixos-rebuild)', ['nixos-rebuild']],
     ['flatpak', 'Flatpak', ['flatpak']],
     ['flatpak-unused', 'Flatpak Unused Runtimes Hygiene', ['flatpak']],
     ['snap', 'Snap (snapd Socket)', ['snap']],
     ['brew', 'Homebrew / Linuxbrew', ['brew']],
-    ['nix', 'Nix User Profile', ['nix', 'nix-env']],
-    ['guix', 'GNU Guix', ['guix']],
     ['appimage', 'AppImage', ['appimageupdatetool']],
     ['widevine', 'Browser Widevine CDM Updater', ['helium-widevine-update']],
     ['mise', 'mise (Polyglot Runtime Manager)', ['mise']],
@@ -133,7 +124,6 @@ const ALL_42_PROVIDERS = [
     ['bun', 'Bun (Global Packages)', ['bun']],
     ['npm', 'npm (Global Node Packages)', ['npm']],
     ['pnpm', 'pnpm (Global Node Packages)', ['pnpm']],
-    ['yarn', 'Yarn Global', ['yarn']],
     ['deno', 'Deno Runtime', ['deno']],
     ['cargo', 'Cargo (Crates.io Binaries)', ['cargo']],
     ['uv', 'uv (Python Isolated Tools)', ['uv']],
@@ -145,7 +135,34 @@ const ALL_42_PROVIDERS = [
     ['fwupd', 'fwupd / LVFS (Hardware Firmware)', ['fwupdmgr']],
     ['hatter', 'Hatter Atomic Icon Engine (hatter-update)', ['hatter-update']],
     ['desktop-themes', 'Universal Icon, Xcursor, Theme & Font Engine', ['gsettings', 'fc-match']],
+    ['antigravity', 'Antigravity (IDE)', ['antigravity']],
+    ['gnome-extensions', 'GNOME Shell Extensions', ['gnome-extensions']],
 ];
+
+function setProviderEnabledViaDaemon(pid, enabled, onFallback) {
+    try {
+        Gio.DBus.session.call(
+            'dev.mo4tal.Refit',
+            '/dev/mo4tal/Refit',
+            'dev.mo4tal.Refit.Manager1',
+            'SetProviderEnabled',
+            new GLib.Variant('(sb)', [pid, Boolean(enabled)]),
+            null,
+            Gio.DBusCallFlags.NO_AUTO_START,
+            1500,
+            null,
+            (conn, res) => {
+                try {
+                    conn.call_finish(res);
+                } catch {
+                    onFallback?.();
+                }
+            }
+        );
+    } catch {
+        onFallback?.();
+    }
+}
 
 function loadCompanionSettings() {
     const path = `${GLib.get_user_config_dir()}/refit/settings.json`;
@@ -223,7 +240,7 @@ function openPathInFileManager(path) {
 
 export default class RefitPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
-        ensurePrefsCss();
+        ensurePrefsCss(window);
 
         const settings = this.getSettings();
         window.set_default_size(760, 720);
@@ -506,7 +523,7 @@ export default class RefitPreferences extends ExtensionPreferences {
         });
 
         const rows = [
-            ['enable-os-packages', 'package-x-generic-symbolic', _('Operating System Packages'), detectedOs.length ? detectedOs.map(x => `${x.cmd} (${x.path})`).slice(0, 2).join(', ') : 'PackageKit D-Bus fallback', detectedOs.length > 0],
+            ['enable-os-packages', 'package-x-generic-symbolic', _('Operating System Packages'), detectedOs.length ? detectedOs.map(x => `${x.cmd} (${x.path})`).slice(0, 2).join(', ') : _('Not detected'), detectedOs.length > 0],
             ['enable-aur', 'system-software-install-symbolic', _('AUR Helpers'), detectedAur.length ? detectedAur.map(x => `${x.cmd} (${x.path})`).join(', ') : _('Not installed'), detectedAur.length > 0],
             ['enable-firmware', 'computer-symbolic', _('Hardware Firmware (fwupd)'), fwupdPath || _('fwupd D-Bus'), Boolean(fwupdPath)],
             ['enable-flatpak', 'application-x-executable-symbolic', _('Flatpak'), flatpakPath || _('Not installed'), Boolean(flatpakPath)],
@@ -554,11 +571,11 @@ export default class RefitPreferences extends ExtensionPreferences {
 
         const catalogExpander = new Adw.ExpanderRow({
             use_markup: false,
-            title: _('Individual Package Manager Controls (44 Supported)'),
+            title: `${_('Individual Package Manager Controls')} (${SUPPORTED_PROVIDERS.length})`,
             subtitle: _('Installed sources appear first and can be toggled individually'),
         });
         const disabledSet = new Set(compCfg.disabled_providers ?? []);
-        const resolvedList = ALL_42_PROVIDERS.map(([pid, pname, pbins]) => {
+        const resolvedList = SUPPORTED_PROVIDERS.map(([pid, pname, pbins]) => {
             const resolvedPath = pid === 'snap'
                 ? (GLib.file_test('/run/snapd.socket', GLib.FileTest.EXISTS) ? '/run/snapd.socket' : null)
                 : pbins.map(findBin).find(Boolean) ?? null;
@@ -580,7 +597,7 @@ export default class RefitPreferences extends ExtensionPreferences {
                     else
                         disabledSet.add(pid);
                     compCfg.disabled_providers = [...disabledSet];
-                    saveCompanionSettings(compCfg);
+                    setProviderEnabledViaDaemon(pid, sw.active, () => saveCompanionSettings(compCfg));
                 });
                 catalogExpander.add_row(sw);
             } else {
@@ -805,12 +822,6 @@ export default class RefitPreferences extends ExtensionPreferences {
         const refitdPath = findBin('refitd');
         const guiPath = findBin('refit-gui');
         const tuiPath = findBin('refit-tui');
-        const helperPath = GLib.file_test('/usr/local/libexec/refit-helper', GLib.FileTest.IS_EXECUTABLE)
-            ? '/usr/local/libexec/refit-helper'
-            : null;
-        const policyPath = GLib.file_test('/usr/share/polkit-1/actions/dev.mo4tal.Refit.policy', GLib.FileTest.IS_REGULAR)
-            ? '/usr/share/polkit-1/actions/dev.mo4tal.Refit.policy'
-            : null;
 
         const dbusRow = new Adw.ActionRow({
             title: _('D-Bus Activation File'),
@@ -858,9 +869,12 @@ export default class RefitPreferences extends ExtensionPreferences {
             const launchTuiBtn = new Gtk.Button({ label: _('Open'), valign: Gtk.Align.CENTER });
             launchTuiBtn.connect('clicked', () => {
                 try {
-                    const argv = detectedTermPath.endsWith('xdg-terminal-exec')
+                    const base = detectedTermPath.split('/').pop();
+                    const argv = base === 'xdg-terminal-exec'
                         ? [detectedTermPath, tuiPath]
-                        : [detectedTermPath, '-e', tuiPath];
+                        : (['ptyxis', 'gnome-terminal', 'kitty'].includes(base)
+                            ? [detectedTermPath, '--', tuiPath]
+                            : [detectedTermPath, '-e', tuiPath]);
                     Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
                 } catch {
                     // Ignore
@@ -870,17 +884,6 @@ export default class RefitPreferences extends ExtensionPreferences {
         }
         tuiRow.add_suffix(makePill(tuiPath ? 'ok' : 'muted', tuiPath ? _('Installed') : _('Missing')));
         locGroup.add(tuiRow);
-
-        const helperRow = new Adw.ActionRow({
-            use_markup: false,
-            title: _('Root Polkit Broker (refit-helper)'),
-            subtitle: helperPath && policyPath
-                ? `${helperPath} + Polkit policy`
-                : _('Optional root helper not installed (user/Flatpak & Terminal updates still work)'),
-        });
-        helperRow.add_prefix(new Gtk.Image({ icon_name: 'security-high-symbolic' }));
-        helperRow.add_suffix(makePill(helperPath && policyPath ? 'ok' : 'muted', helperPath && policyPath ? _('Installed') : _('Optional')));
-        locGroup.add(helperRow);
 
         enginePage.add(locGroup);
 
@@ -909,10 +912,11 @@ export default class RefitPreferences extends ExtensionPreferences {
             dataGroup.add(row);
         }
 
+        const extVer = this.metadata['version-name'] || this.metadata.version || '1';
         const aboutRow = new Adw.ActionRow({
             use_markup: false,
             title: _('Extension Version & EGO Compliance'),
-            subtitle: 'Refit v1 · Pure GJS/ESM · GPL-3.0-or-later · GNOME Shell 46–51',
+            subtitle: `Refit v${extVer} · Pure GJS/ESM · GPL-3.0-or-later · GNOME Shell 46–51`,
         });
         dataGroup.add(aboutRow);
         enginePage.add(dataGroup);

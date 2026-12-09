@@ -102,7 +102,7 @@ class RefitPopoverController {
         const items = state.items ?? [];
         const total = items.length;
         const hwItems = items.filter(i => i.urgency === 'critical_hardware' || i.urgency === 'critical_kernel');
-        const sysItems = items.filter(i => i.category === 'system' && i.urgency === 'standard');
+        const sysItems = items.filter(i => i.category === 'system' && i.urgency !== 'critical_hardware' && i.urgency !== 'critical_kernel');
         const appItems = items.filter(i => i.category === 'application');
         const devItems = items.filter(i => i.category === 'developer');
         const totalBytes = items.reduce((acc, i) => acc + (i.downloadBytes || 0), 0);

@@ -22,12 +22,18 @@ pub const CLI_UPDATER_URL: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallOwnership {
+    PacmanOwned(String),
+    UserLocal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AntigravityInstall {
     Directory {
         dir: PathBuf,
         version: String,
         requires_root: bool,
-        dpkg_managed: bool,
+        ownership: InstallOwnership,
     },
     AppImage {
         path: PathBuf,
@@ -51,13 +57,14 @@ impl AntigravityInstall {
 
     pub fn summary(&self) -> String {
         match self {
-            Self::Directory { dir, dpkg_managed, .. } => {
-                if *dpkg_managed {
-                    format!("Google Antigravity 2.0 (.deb paketi · {})", dir.display())
-                } else {
+            Self::Directory { dir, ownership, .. } => match ownership {
+                InstallOwnership::PacmanOwned(pkg) => {
+                    format!("Google Antigravity 2.0 (pacman/AUR: {pkg} · {})", dir.display())
+                }
+                InstallOwnership::UserLocal => {
                     format!("Google Antigravity 2.0 masaüstü uygulaması ({})", dir.display())
                 }
-            }
+            },
             Self::AppImage { path, .. } => {
                 format!("Google Antigravity 2.0 AppImage ({})", path.display())
             }
@@ -101,21 +108,7 @@ pub fn manifest_url_for_arch() -> String {
 }
 
 pub fn is_newer_semver(current: &str, latest: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> {
-        s.split(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty())
-            .filter_map(|p| p.parse::<u64>().ok())
-            .collect()
-    };
-    let mut c = parse(current);
-    let mut l = parse(latest);
-    if c.is_empty() || l.is_empty() {
-        return !latest.is_empty() && current != latest;
-    }
-    let max_len = c.len().max(l.len());
-    c.resize(max_len, 0);
-    l.resize(max_len, 0);
-    l > c
+    crate::util::is_newer_version(current, latest)
 }
 
 /// Reads top-level `package.json`'s `"version"` directly from an Electron `app.asar` archive.
@@ -150,7 +143,7 @@ pub fn read_asar_package_version(asar_path: &Path) -> Option<String> {
 }
 
 fn is_path_writable_by_current_user(path: &Path) -> bool {
-    let probe_dir = if path.is_dir() {
+    let target = if path.is_dir() {
         path
     } else {
         match path.parent() {
@@ -158,28 +151,23 @@ fn is_path_writable_by_current_user(path: &Path) -> bool {
             None => return false,
         }
     };
-    let test_file = probe_dir.join(format!(".refit-write-probe-{}", std::process::id()));
-    match fs::OpenOptions::new().write(true).create_new(true).open(&test_file) {
-        Ok(_) => {
-            let _ = fs::remove_file(&test_file);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-fn is_dpkg_managed(binary_path: &Path) -> bool {
-    let Some(dpkg_query) = find_in_path("dpkg-query") else {
+    let Ok(cpath) = std::ffi::CString::new(target.to_string_lossy().as_bytes()) else {
         return false;
     };
-    run_cmd_timeout(
-        &dpkg_query,
-        &["-S", &binary_path.display().to_string()],
-        None,
-        Duration::from_secs(3),
-    )
-    .map(|o| o.status.success())
-    .unwrap_or(false)
+    unsafe { libc::access(cpath.as_ptr(), libc::W_OK) == 0 }
+}
+
+fn detect_pacman_owner(binary_path: &Path) -> Option<String> {
+    let p_str = binary_path.display().to_string();
+    let pacman = find_in_path("pacman")?;
+    let out = run_cmd_timeout(&pacman, &["-Qo", &p_str], None, Duration::from_secs(3)).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let (_, rhs) = s.trim().rsplit_once("owned by ")?;
+    let pkg = rhs.split_whitespace().next()?.trim();
+    (!pkg.is_empty()).then(|| pkg.to_string())
 }
 
 fn candidate_app_dirs(home: Option<&Path>) -> Vec<PathBuf> {
@@ -194,23 +182,17 @@ fn candidate_app_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         dirs.push(h.join(".local/share/antigravity"));
     }
     // Also follow symlink if `antigravity` in PATH points directly inside an install directory
-    if let Some(bin) = find_user_tool("antigravity").or_else(|| find_in_path("antigravity")) {
-        if let Ok(canon) = fs::canonicalize(&bin) {
-            if let Some(parent) = canon.parent() {
-                if !dirs.iter().any(|d| d == parent) {
+    if let Some(bin) = find_user_tool("antigravity").or_else(|| find_in_path("antigravity"))
+        && let Ok(canon) = fs::canonicalize(&bin)
+            && let Some(parent) = canon.parent()
+                && !dirs.iter().any(|d| d == parent) {
                     dirs.push(parent.to_path_buf());
                 }
-            }
-        }
-    }
     dirs
 }
 
 fn appimage_version_state_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("refit/antigravity-appimage.version"))
+    crate::paths::antigravity_appimage_version_path()
 }
 
 fn detect_appimage(home: &Path) -> Option<AntigravityInstall> {
@@ -234,6 +216,10 @@ fn detect_appimage(home: &Path) -> Option<AntigravityInstall> {
                     .and_then(|vp| fs::read_to_string(vp).ok())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        let stem = p.file_stem()?.to_str()?;
+                        crate::discovery::parse_version_from_filename(stem)
+                    })
                     .unwrap_or_else(|| "0.0.0".to_string());
                 return Some(AntigravityInstall::AppImage { path: p, version });
             }
@@ -242,34 +228,57 @@ fn detect_appimage(home: &Path) -> Option<AntigravityInstall> {
     None
 }
 
-/// Detects any standard Linux Antigravity 2.0 installation (directory, dpkg, or AppImage).
+/// Detects any standard Linux Antigravity 2.0 installation (directory, pacman, or AppImage), cached for 5s.
 pub fn detect_antigravity_app() -> Option<AntigravityInstall> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    type AntigravityCache = OnceLock<Mutex<Option<(Instant, Option<AntigravityInstall>)>>>;
+    static CACHE: AntigravityCache = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((ts, ref cached)) = *guard
+            && ts.elapsed() < Duration::from_secs(5) {
+                return cached.clone();
+            }
+    let res = detect_antigravity_app_uncached();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), res.clone()));
+    }
+    res
+}
+
+fn detect_antigravity_app_uncached() -> Option<AntigravityInstall> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     for dir in candidate_app_dirs(home.as_deref()) {
         let asar = dir.join("resources/app.asar");
         let bin = dir.join("antigravity");
-        if asar.is_file() && bin.is_file() {
-            if let Some(version) = read_asar_package_version(&asar) {
+        if asar.is_file() && bin.is_file()
+            && let Some(version) = read_asar_package_version(&asar) {
                 let writable = is_path_writable_by_current_user(&dir);
-                let dpkg_managed = !writable && is_dpkg_managed(&bin);
+                let ownership = if !writable {
+                    detect_pacman_owner(&bin)
+                        .map(InstallOwnership::PacmanOwned)
+                        .unwrap_or(InstallOwnership::UserLocal)
+                } else {
+                    InstallOwnership::UserLocal
+                };
                 return Some(AntigravityInstall::Directory {
                     dir,
                     version,
                     requires_root: !writable,
-                    dpkg_managed,
+                    ownership,
                 });
             }
-        }
     }
-    if let Some(ref h) = home {
-        if let Some(ai) = detect_appimage(h) {
+    if let Some(ref h) = home
+        && let Some(ai) = detect_appimage(h) {
             return Some(ai);
         }
-    }
     None
 }
 
-/// Parses Google's `latest-{arch}-linux.yml` electron-updater manifest.
+/// Parses Google's `latest-{arch}-linux.yml` electron-updater manifest regardless of key order inside `files:` items.
 pub fn parse_manifest(yaml: &str) -> Option<AntigravityManifest> {
     let mut version: Option<String> = None;
     let mut appimage_url: Option<String> = None;
@@ -279,57 +288,122 @@ pub fn parse_manifest(yaml: &str) -> Option<AntigravityManifest> {
     let mut deb_sha512: Option<String> = None;
     let mut deb_size: u64 = 0;
 
-    #[derive(Clone, Copy)]
-    enum EntryKind {
-        None,
-        AppImage,
-        Deb,
+    #[derive(Default)]
+    struct PendingFile {
+        url: Option<String>,
+        sha512: Option<String>,
+        size: u64,
     }
-    let mut current = EntryKind::None;
+    let mut in_files = false;
+    let mut pending: Option<PendingFile> = None;
+
+    let flush_item = |item: PendingFile,
+                      appimage_url: &mut Option<String>,
+                      appimage_sha512: &mut Option<String>,
+                      appimage_size: &mut u64,
+                      deb_url: &mut Option<String>,
+                      deb_sha512: &mut Option<String>,
+                      deb_size: &mut u64| {
+        let Some(url) = item.url else {
+            return;
+        };
+        if !url.starts_with("https://") {
+            return;
+        }
+        let path_part = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+        if path_part.ends_with(".appimage") {
+            *appimage_url = Some(url);
+            if item.sha512.is_some() {
+                *appimage_sha512 = item.sha512;
+            }
+            if item.size > 0 {
+                *appimage_size = item.size;
+            }
+        } else if path_part.ends_with(".deb") {
+            *deb_url = Some(url);
+            if item.sha512.is_some() {
+                *deb_sha512 = item.sha512;
+            }
+            if item.size > 0 {
+                *deb_size = item.size;
+            }
+        }
+    };
 
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if !raw_line.starts_with(' ') && trimmed.starts_with("version:") {
-            let v = trimmed
-                .split_once(':')
-                .map(|(_, r)| r.trim().trim_matches(|c| c == '"' || c == '\''))
-                .unwrap_or("");
-            if !v.is_empty() {
-                version = Some(v.to_string());
+        let is_top_level = !raw_line.starts_with(' ') && !raw_line.starts_with('\t') && !trimmed.starts_with('-');
+        if is_top_level {
+            if let Some(item) = pending.take() {
+                flush_item(
+                    item,
+                    &mut appimage_url,
+                    &mut appimage_sha512,
+                    &mut appimage_size,
+                    &mut deb_url,
+                    &mut deb_sha512,
+                    &mut deb_size,
+                );
             }
-            current = EntryKind::None;
-        } else if let Some(url_raw) = trimmed.strip_prefix("- url:") {
-            let url = url_raw.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
-            if url.starts_with("https://") && url.ends_with(".AppImage") {
-                appimage_url = Some(url);
-                current = EntryKind::AppImage;
-            } else if url.starts_with("https://") && url.ends_with(".deb") {
-                deb_url = Some(url);
-                current = EntryKind::Deb;
-            } else {
-                current = EntryKind::None;
-            }
-        } else if let Some(sha_raw) = trimmed.strip_prefix("sha512:") {
-            let sha = sha_raw.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
-            match current {
-                EntryKind::AppImage => appimage_sha512 = Some(sha),
-                EntryKind::Deb => deb_sha512 = Some(sha),
-                EntryKind::None => {}
-            }
-        } else if let Some(sz_raw) = trimmed.strip_prefix("size:") {
-            if let Ok(sz) = sz_raw.trim().parse::<u64>() {
-                match current {
-                    EntryKind::AppImage => appimage_size = sz,
-                    EntryKind::Deb => deb_size = sz,
-                    EntryKind::None => {}
+            in_files = trimmed == "files:";
+            if let Some(rest) = trimmed.strip_prefix("version:") {
+                let v = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+                if !v.is_empty() {
+                    version = Some(v.to_string());
                 }
             }
-        } else if !raw_line.starts_with(' ') {
-            current = EntryKind::None;
+            continue;
         }
+        if !in_files {
+            continue;
+        }
+        if let Some(after_dash) = trimmed.strip_prefix("- ") {
+            if let Some(item) = pending.take() {
+                flush_item(
+                    item,
+                    &mut appimage_url,
+                    &mut appimage_sha512,
+                    &mut appimage_size,
+                    &mut deb_url,
+                    &mut deb_sha512,
+                    &mut deb_size,
+                );
+            }
+            let mut item = PendingFile::default();
+            if let Some((k, v)) = after_dash.split_once(':') {
+                let val = v.trim().trim_matches(|c| c == '"' || c == '\'');
+                match k.trim() {
+                    "url" if !val.is_empty() => item.url = Some(val.to_string()),
+                    "sha512" if !val.is_empty() => item.sha512 = Some(val.to_string()),
+                    "size" => item.size = val.parse::<u64>().unwrap_or(0),
+                    _ => {}
+                }
+            }
+            pending = Some(item);
+        } else if let Some(ref mut item) = pending
+            && let Some((k, v)) = trimmed.split_once(':') {
+                let val = v.trim().trim_matches(|c| c == '"' || c == '\'');
+                match k.trim() {
+                    "url" if !val.is_empty() => item.url = Some(val.to_string()),
+                    "sha512" if !val.is_empty() => item.sha512 = Some(val.to_string()),
+                    "size" => item.size = val.parse::<u64>().unwrap_or(0),
+                    _ => {}
+                }
+            }
+    }
+    if let Some(item) = pending.take() {
+        flush_item(
+            item,
+            &mut appimage_url,
+            &mut appimage_sha512,
+            &mut appimage_size,
+            &mut deb_url,
+            &mut deb_sha512,
+            &mut deb_size,
+        );
     }
 
     let tar_gz_url = deb_url
@@ -378,7 +452,7 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return None;
     }
     let val = |b: u8| -> Option<u8> {
@@ -392,7 +466,7 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -410,7 +484,7 @@ pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
 
 fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
     let h = hex.trim();
-    if h.len() % 2 != 0 {
+    if !h.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(h.len() / 2);
@@ -514,11 +588,10 @@ fn find_extracted_app_root(root: &Path, depth: usize) -> Option<PathBuf> {
     let entries = fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() {
-            if let Some(found) = find_extracted_app_root(&p, depth + 1) {
+        if p.is_dir()
+            && let Some(found) = find_extracted_app_root(&p, depth + 1) {
                 return Some(found);
             }
-        }
     }
     None
 }
@@ -567,47 +640,6 @@ fn extract_deb_payload(deb_path: &Path, work_dir: &Path) -> io::Result<PathBuf> 
 
     find_extracted_app_root(&payload_dir, 0)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Çıkarılan .deb içinde Antigravity bulunamadı"))
-}
-
-fn extract_tar_payload(tar_path: &Path, work_dir: &Path) -> io::Result<PathBuf> {
-    let tar = find_in_path("tar")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "tar bulunamadı"))?;
-    // Verify archive entries contain no path traversal before extracting
-    let list_out = run_cmd_timeout(
-        &tar,
-        &["-tf", &tar_path.display().to_string()],
-        None,
-        Duration::from_secs(20),
-    )?;
-    if !list_out.status.success() {
-        return Err(io::Error::other("Antigravity arşivi okunamadı"));
-    }
-    for line in String::from_utf8_lossy(&list_out.stdout).lines() {
-        if line.starts_with('/') || line.split('/').any(|seg| seg == "..") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("Güvensiz arşiv yolu reddedildi: {line}"),
-            ));
-        }
-    }
-
-    let extract_dir = work_dir.join("tar-payload");
-    fs::create_dir_all(&extract_dir)?;
-    let st = Command::new(&tar)
-        .args([
-            "-xf",
-            &tar_path.display().to_string(),
-            "-C",
-            &extract_dir.display().to_string(),
-        ])
-        .stdin(Stdio::null())
-        .status()?;
-    if !st.success() {
-        return Err(io::Error::other("Antigravity arşivi çıkarılamadı"));
-    }
-
-    find_extracted_app_root(&extract_dir, 0)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Arşiv içinde Antigravity dizini bulunamadı"))
 }
 
 fn shell_single_quote(s: &str) -> String {
@@ -738,7 +770,7 @@ where
     let work_dir = std::env::temp_dir().join(format!("refit-antigravity-{}-{stamp}", std::process::id()));
     let _ = fs::remove_dir_all(&work_dir);
     fs::create_dir_all(&work_dir)?;
-    fs::set_permissions(&work_dir, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&work_dir, fs::Permissions::from_mode(0o700))?;
 
     let result = (|| -> io::Result<()> {
         match &install {
@@ -779,47 +811,17 @@ where
             AntigravityInstall::Directory {
                 dir,
                 requires_root,
-                dpkg_managed,
+                ownership,
                 ..
             } => {
-                if *dpkg_managed {
-                    let url = manifest
-                        .deb_url
-                        .as_deref()
-                        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Manifestte .deb bağlantısı yok"))?;
-                    let deb_path = work_dir.join("Antigravity.deb");
-                    on_log(&format!("[antigravity] Resmi .deb paketi indiriliyor: {url}\n"));
-                    download_https_file(&curl, url, &deb_path)?;
-                    if let Some(ref sha) = manifest.deb_sha512 {
-                        on_log("[antigravity] SHA-512 bütünlük doğrulaması yapılıyor…\n");
-                        if !verify_file_sha512_base64(&deb_path, sha)? {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "Antigravity.deb SHA-512 doğrulaması başarısız!",
-                            ));
-                        }
-                    }
-                    let pkexec = resolve_pkexec_path();
-                    let dpkg = find_in_path("dpkg").unwrap_or_else(|| PathBuf::from("/usr/bin/dpkg"));
-                    on_log("[antigravity] Polkit onayı ile .deb paketi kuruluyor…\n");
-                    let st = Command::new(&pkexec)
-                        .args([&dpkg.display().to_string(), "-i", &deb_path.display().to_string()])
-                        .stdin(Stdio::null())
-                        .status()?;
-                    if !st.success() {
-                        return Err(io::Error::other(format!(
-                            "dpkg -i başarısız (çıkış: {:?})",
-                            st.code()
-                        )));
-                    }
-                    on_log(&format!(
-                        "[antigravity] Debian paketi {} sürümüne güncellendi.\n",
-                        manifest.version
-                    ));
-                    return Ok(());
+                if let InstallOwnership::PacmanOwned(pkg) = ownership {
+                    return Err(io::Error::other(format!(
+                        "`{}` dizini pacman/AUR paketi (`{pkg}`) tarafından yönetiliyor; .deb ile üzerine yazılmadı. Güncellemek için `pacman`/`paru` kullanın.",
+                        dir.display()
+                    )));
                 }
 
-                // Prefer SHA-512 verified .deb extraction if `ar` is present; fallback to official sibling `.tar.gz`.
+                // Prefer SHA-512 verified .deb extraction (`ar` + `tar`)
                 let payload = if let (Some(deb_url), Some(_)) = (&manifest.deb_url, find_in_path("ar")) {
                     let deb_path = work_dir.join("Antigravity.deb");
                     on_log(&format!(
@@ -837,16 +839,10 @@ where
                     }
                     on_log("[antigravity] Paket içeriği çıkarılıyor…\n");
                     extract_deb_payload(&deb_path, &work_dir)?
-                } else if let Some(ref tar_url) = manifest.tar_gz_url {
-                    let tar_path = work_dir.join("Antigravity.tar.gz");
-                    on_log(&format!("[antigravity] Resmi arşiv indiriliyor: {tar_url}\n"));
-                    download_https_file(&curl, tar_url, &tar_path)?;
-                    on_log("[antigravity] Arşiv doğrulanıp çıkarılıyor…\n");
-                    extract_tar_payload(&tar_path, &work_dir)?
                 } else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotFound,
-                        "Manifest içinde desteklenen kurulum arşivi bulunamadı",
+                        "SHA-512 doğrulamalı kurulum için manifest .deb bağlantısı veya `ar` aracı bulunamadı",
                     ));
                 };
 

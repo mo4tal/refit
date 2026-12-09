@@ -38,6 +38,5 @@ jobs:
       - name: Build Optimized Release Binaries & Smoke Tests
         run: |
           cargo build --release --workspace --locked
-          ./target/release/refit-helper --self-test
           ./target/release/refit-tui --smoke-test
           NO_COLOR=1 ./target/release/refit-tui --smoke-test

@@ -19,6 +19,17 @@ const TERMINAL_CANDIDATES = [
 ];
 
 /**
+ * Resolves the execution flag for a terminal emulator binary name or path.
+ * @param {string} binName
+ * @returns {string|null}
+ */
+export function resolveTerminalFlag(binName) {
+    const base = String(binName ?? '').split('/').pop();
+    const match = TERMINAL_CANDIDATES.find(c => c.bin === base);
+    return match ? match.flag : '-e';
+}
+
+/**
  * Resolves the user's preferred terminal emulator safely.
  * @param {Gio.Settings} settings
  * @returns {{ bin: string, flag: string|null }|null}
@@ -28,7 +39,7 @@ export function resolveTerminal(settings) {
     if (custom) {
         const path = GLib.find_program_in_path(custom);
         if (path)
-            return { bin: path, flag: '-e' };
+            return { bin: path, flag: resolveTerminalFlag(path) };
     }
 
     for (const cand of TERMINAL_CANDIDATES) {
@@ -68,26 +79,8 @@ export function resolveNativeTerminalCommand() {
         return [has('paru'), '-Syu'];
     if (has('yay'))
         return [has('yay'), '-Syu'];
-    if (has('rpm-ostree'))
-        return [has('rpm-ostree'), 'upgrade'];
-    if (has('bootc'))
-        return [has('bootc'), 'upgrade'];
     if (has('topgrade'))
         return [has('topgrade')];
-    if (has('dnf5'))
-        return [has('dnf5'), 'upgrade'];
-    if (has('dnf'))
-        return [has('dnf'), 'upgrade'];
-    if (has('apt'))
-        return [has('apt'), 'upgrade'];
-    if (has('zypper'))
-        return [has('zypper'), 'dup'];
-    if (has('xbps-install'))
-        return [has('xbps-install'), '-Su'];
-    if (has('apk'))
-        return [has('apk'), 'upgrade'];
-    if (has('nixos-rebuild'))
-        return [has('nixos-rebuild'), 'switch', '--upgrade'];
     return null;
 }
 
@@ -210,45 +203,70 @@ export async function runSilentUpdate(items, companion, cancellable) {
     }
 
     let updated = 0;
+    let hadError = false;
     let needsTerminal = false;
     const flatpakItems = items.filter(i => i.provider === 'flatpak' && !i.held);
-    const hasOs = items.some(i => !i.held && [
-        'pacman', 'paru', 'yay', 'pikaur', 'apt', 'dnf5', 'dnf', 'zypper', 'xbps', 'apk', 'eopkg', 'emerge', 'rpm-ostree', 'bootc', 'nixos',
-    ].includes(i.provider));
+    const fwupdItems = items.filter(i => i.provider === 'fwupd' && !i.held);
+    const otherInteractiveItems = items.some(
+        i => !i.held && i.provider !== 'flatpak' && i.provider !== 'fwupd'
+    );
 
     if (flatpakItems.length > 0 && GLib.find_program_in_path('flatpak')) {
-        const hasSystem = flatpakItems.some(i => i.id?.startsWith('flatpak:system:') || !i.id?.startsWith('flatpak:user:'));
-        const hasUser = flatpakItems.some(i => i.id?.startsWith('flatpak:user:'));
-        if (hasSystem) {
-            const res = await runCommand(['flatpak', 'update', '--system', '-y', '--noninteractive'], {
+        const anyHeldFlatpak = items.some(i => i.provider === 'flatpak' && i.held);
+        const sysItems = flatpakItems.filter(i => i.id?.startsWith('flatpak:system:') || !i.id?.startsWith('flatpak:user:'));
+        const usrItems = flatpakItems.filter(i => i.id?.startsWith('flatpak:user:'));
+        if (sysItems.length > 0) {
+            const argv = ['flatpak', 'update', '--system', '-y', '--noninteractive'];
+            if (anyHeldFlatpak)
+                argv.push(...sysItems.map(i => i.rawName).filter(Boolean));
+            const res = await runCommand(argv, {
                 cancellable,
                 timeoutMs: 300000,
                 lowPriority: false,
             });
             if (res.ok)
-                updated += flatpakItems.filter(i => !i.id?.startsWith('flatpak:user:')).length;
+                updated += sysItems.length;
+            else
+                hadError = true;
         }
-        if (hasUser) {
-            const res = await runCommand(['flatpak', 'update', '--user', '-y', '--noninteractive'], {
+        if (usrItems.length > 0) {
+            const argv = ['flatpak', 'update', '--user', '-y', '--noninteractive'];
+            if (anyHeldFlatpak)
+                argv.push(...usrItems.map(i => i.rawName).filter(Boolean));
+            const res = await runCommand(argv, {
                 cancellable,
                 timeoutMs: 300000,
                 lowPriority: false,
             });
             if (res.ok)
-                updated += flatpakItems.filter(i => i.id?.startsWith('flatpak:user:')).length;
+                updated += usrItems.length;
+            else
+                hadError = true;
         }
     }
 
-    if (hasOs)
+    if (fwupdItems.length > 0 && GLib.find_program_in_path('fwupdmgr')) {
+        const res = await runCommand(['fwupdmgr', 'update', '-y'], {
+            cancellable,
+            timeoutMs: 300000,
+            lowPriority: false,
+        });
+        if (res.ok || res.status === 2)
+            updated += fwupdItems.length;
+        else
+            hadError = true;
+    }
+
+    if (otherInteractiveItems)
         needsTerminal = true;
 
     const rebootRequired = checkRebootRequired();
     return {
-        ok: true,
+        ok: !hadError,
         updated,
         needsTerminal,
         rebootRequired,
-        message: needsTerminal ? 'os_needs_companion_or_terminal' : 'done',
+        message: hadError ? 'failed' : (needsTerminal ? 'os_needs_companion_or_terminal' : 'done'),
     };
 }
 

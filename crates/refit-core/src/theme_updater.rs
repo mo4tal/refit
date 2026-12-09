@@ -114,7 +114,9 @@ pub fn parse_xcursor_frames(data: &[u8]) -> Option<(u32, Vec<XcursorImageFrame>)
         }
         let pix_bytes = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
         let pix_start = pos.checked_add(chunk_hdr)?;
-        let pix_slice = data.get(pix_start..pix_start.checked_add(pix_bytes)?)?;
+        let Some(pix_slice) = data.get(pix_start..pix_start.checked_add(pix_bytes)?) else {
+            continue;
+        };
         frames.push(XcursorImageFrame {
             subtype,
             width,
@@ -162,10 +164,12 @@ pub fn encode_xcursor_frames(file_ver: u32, frames: &[XcursorImageFrame]) -> Vec
     out
 }
 
-/// Area-averaged premultiplied BGRA resizer preserving crisp anti-aliased edges and exact hotspot coordinates.
+/// Area-averaged premultiplied BGRA resizer preserving crisp anti-aliased edges, aspect ratio, and exact hotspot coordinates.
 fn resize_xcursor_frame(src: &XcursorImageFrame, target_size: u32) -> XcursorImageFrame {
-    let dst_w = target_size.max(8);
-    let dst_h = ((src.height as f64 * dst_w as f64 / src.width.max(1) as f64).round() as u32).max(8);
+    let ref_dim = src.subtype.max(src.width).max(src.height).max(1) as f64;
+    let scale = target_size.max(8) as f64 / ref_dim;
+    let dst_w = ((src.width as f64 * scale).round() as u32).max(1);
+    let dst_h = ((src.height as f64 * scale).round() as u32).max(1);
     let mut dst = vec![0u8; (dst_w * dst_h * 4) as usize];
 
     let scale_x = src.width as f64 / dst_w as f64;
@@ -309,7 +313,7 @@ fn sha1_hex(data: &[u8]) -> String {
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in padded.chunks_exact(64) {
+    for chunk in padded.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
@@ -346,19 +350,44 @@ fn sha1_hex(data: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn strip_size_suffix(theme_name: &str) -> (&str, Option<u32>) {
-    if let Some((base, num_str)) = theme_name.rsplit_once('-') {
-        if let Ok(sz) = num_str.parse::<u32>() {
-            if (10..=96).contains(&sz) && !base.is_empty() {
+    if let Some((base, num_str)) = theme_name.rsplit_once('-')
+        && let Ok(sz) = num_str.parse::<u32>()
+            && (10..=96).contains(&sz) && !base.is_empty() {
                 return (base, Some(sz));
             }
+    (theme_name, None)
+}
+
+fn make_tree_user_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = p.symlink_metadata() else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        if meta.is_dir() {
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(mode | 0o700));
+            make_tree_user_writable(&p);
+        } else {
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(mode | 0o600));
         }
     }
-    (theme_name, None)
 }
 
 fn verify_and_extract_archive(archive_path: &Path, dest_dir: &Path) -> io::Result<()> {
     let name = archive_path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-    if name.ends_with(".zip") {
+    let is_zip = name.ends_with(".zip")
+        || fs::read(archive_path)
+            .map(|b| b.starts_with(b"PK\x03\x04"))
+            .unwrap_or(false);
+    if is_zip {
         let unzip = find_in_path("unzip")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unzip bulunamadı"))?;
         let list = run_cmd_timeout(&unzip, &["-Z1", &archive_path.display().to_string()], None, Duration::from_secs(15))?;
@@ -377,6 +406,7 @@ fn verify_and_extract_archive(archive_path: &Path, dest_dir: &Path) -> io::Resul
         if !ext.status.success() {
             return Err(io::Error::other("ZIP çıkarma başarısız"));
         }
+        verify_no_escaping_symlinks(dest_dir, &fs::canonicalize(dest_dir)?)?;
     } else {
         let tar = find_in_path("tar")
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "tar bulunamadı"))?;
@@ -406,6 +436,7 @@ fn verify_and_extract_archive(archive_path: &Path, dest_dir: &Path) -> io::Resul
         // Verify no extracted symlink escapes `dest_dir`!
         verify_no_escaping_symlinks(dest_dir, &fs::canonicalize(dest_dir)?)?;
     }
+    make_tree_user_writable(dest_dir);
     Ok(())
 }
 
@@ -421,14 +452,13 @@ fn verify_no_escaping_symlinks(dir: &Path, root_canon: &Path) -> io::Result<()> 
                     format!("Arşiv içinde mutlak sembolik bağ reddedildi: {}", p.display()),
                 ));
             }
-            if let Ok(resolved) = fs::canonicalize(&p) {
-                if !resolved.starts_with(root_canon) {
+            if let Ok(resolved) = fs::canonicalize(&p)
+                && !resolved.starts_with(root_canon) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("Arşiv dışına çıkan sembolik bağ reddedildi: {}", p.display()),
                     ));
                 }
-            }
         } else if meta.is_dir() {
             verify_no_escaping_symlinks(&p, root_canon)?;
         }
@@ -438,7 +468,8 @@ fn verify_no_escaping_symlinks(dir: &Path, root_canon: &Path) -> io::Result<()> 
 
 fn locate_theme_root_in_extracted(extracted_root: &Path, desired_name: &str) -> Option<PathBuf> {
     let (base_name, _) = strip_size_suffix(desired_name);
-    if extracted_root.join("index.theme").is_file() || extracted_root.join("cursors").is_dir() {
+    let is_theme_dir = |p: &Path| p.join("index.theme").is_file() || p.join("cursors").is_dir();
+    if is_theme_dir(extracted_root) {
         return Some(extracted_root.to_path_buf());
     }
     let children: Vec<PathBuf> = fs::read_dir(extracted_root)
@@ -451,13 +482,11 @@ fn locate_theme_root_in_extracted(extracted_root: &Path, desired_name: &str) -> 
     // Exact match at depth 1
     for c in &children {
         let cname = c.file_name().unwrap_or_default().to_string_lossy();
-        if cname.eq_ignore_ascii_case(desired_name) || cname.eq_ignore_ascii_case(base_name) {
-            if c.join("index.theme").is_file() || c.join("cursors").is_dir() {
-                return Some(c.clone());
-            }
+        if (cname.eq_ignore_ascii_case(desired_name) || cname.eq_ignore_ascii_case(base_name)) && is_theme_dir(c) {
+            return Some(c.clone());
         }
     }
-    // Check depth 2 (e.g. GitHub repo wrapper `Mibea-Hatter-abc1234/Hatter/`)
+    // Check depth 2..3 (e.g. GitHub repo wrapper `Mibea-Hatter-abc1234/Hatter/`)
     for c in &children {
         if let Ok(sub_entries) = fs::read_dir(c) {
             for s in sub_entries.flatten() {
@@ -465,25 +494,51 @@ fn locate_theme_root_in_extracted(extracted_root: &Path, desired_name: &str) -> 
                 if sp.is_dir() {
                     let sname = sp.file_name().unwrap_or_default().to_string_lossy();
                     if (sname.eq_ignore_ascii_case(desired_name) || sname.eq_ignore_ascii_case(base_name))
-                        && (sp.join("index.theme").is_file() || sp.join("cursors").is_dir())
+                        && is_theme_dir(&sp)
                     {
                         return Some(sp);
+                    }
+                    if let Ok(sub3) = fs::read_dir(&sp) {
+                        for s3 in sub3.flatten() {
+                            let sp3 = s3.path();
+                            if sp3.is_dir() {
+                                let s3name = sp3.file_name().unwrap_or_default().to_string_lossy();
+                                if (s3name.eq_ignore_ascii_case(desired_name)
+                                    || s3name.eq_ignore_ascii_case(base_name))
+                                    && is_theme_dir(&sp3)
+                                {
+                                    return Some(sp3);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    // Single-directory wrapper fallback
-    if children.len() == 1 && (children[0].join("index.theme").is_file() || children[0].join("cursors").is_dir()) {
-        return Some(children[0].clone());
+    // Single-directory wrapper fallback ONLY when it looks like a ready theme (not a raw build-script repo with install.sh/meson.build + src/)
+    if children.len() == 1 && is_theme_dir(&children[0]) {
+        let root = &children[0];
+        let is_build_repo = (root.join("install.sh").is_file() || root.join("meson.build").is_file()) && root.join("src").is_dir();
+        let cname = root.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let b_low = base_name.to_lowercase();
+        if !is_build_repo && (cname.contains(&b_low) || (!cname.contains("light") && !cname.contains("dark"))) {
+            return Some(root.clone());
+        }
     }
     None
 }
 
 /// Creates a `.tar.zst` backup of an existing theme directory inside `backups_dir` for 1-click checkpoint rollback!
 pub fn backup_theme_directory(target_dir: &Path, backups_dir: &Path, slug: &str) -> io::Result<Option<PathBuf>> {
-    if !target_dir.exists() || target_dir.symlink_metadata()?.file_type().is_symlink() {
+    let Ok(meta) = target_dir.symlink_metadata() else {
         return Ok(None);
+    };
+    if meta.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Hedef tema dizini bir sembolik bağ ({}); üzerine yazılamaz.", target_dir.display()),
+        ));
     }
     fs::DirBuilder::new().recursive(true).mode(0o700).create(backups_dir)?;
     let archive = backups_dir.join(format!("{slug}.tar.zst"));
@@ -493,29 +548,86 @@ pub fn backup_theme_directory(target_dir: &Path, backups_dir: &Path, slug: &str)
     let Some(dir_name) = target_dir.file_name() else {
         return Ok(None);
     };
-    if let Some(tar) = find_in_path("tar") {
-        let out = run_cmd_timeout(
-            &tar,
-            &[
-                "--zstd",
-                "-cf",
-                &archive.display().to_string(),
-                "-C",
-                &parent.display().to_string(),
-                &dir_name.to_string_lossy(),
-            ],
-            None,
-            Duration::from_secs(45),
-        )?;
-        if out.status.success() && archive.is_file() {
-            return Ok(Some(archive));
+    let tar = find_in_path("tar")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Yedekleme için `tar` bulunamadı"))?;
+    let out = run_cmd_timeout(
+        &tar,
+        &[
+            "--zstd",
+            "-cf",
+            &archive.display().to_string(),
+            "-C",
+            &parent.display().to_string(),
+            &dir_name.to_string_lossy(),
+        ],
+        None,
+        Duration::from_secs(45),
+    )?;
+    if out.status.success() && archive.is_file() {
+        Ok(Some(archive))
+    } else {
+        Err(io::Error::other(format!(
+            "Tema geri dönüş yedeği alınamadı: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+fn collect_top_level_symlinks(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut links = Vec::new();
+    if let Ok(entries) = fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.path().symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+                let lname = e.file_name().to_string_lossy().to_string();
+                if let Ok(tgt) = fs::read_link(e.path()) {
+                    links.push((lname, tgt));
+                }
+            }
         }
     }
-    Ok(None)
+    links
+}
+
+fn detect_custom_cursor_sizes(theme_name: &str, target_dir: &Path) -> Vec<u32> {
+    let mut custom_sizes: Vec<u32> = Vec::new();
+    let is_cursor_dir = target_dir.join("cursors").is_dir();
+    if is_cursor_dir
+        && let (_, Some(suffix_sz)) = strip_size_suffix(theme_name) {
+            custom_sizes.push(suffix_sz);
+        }
+    for rel in ["cursors/default", "cursors/left_ptr"] {
+        if let Ok(cur_bytes) = fs::read(target_dir.join(rel)) {
+            for sz in inspect_xcursor_sizes(&cur_bytes) {
+                if !matches!(sz, 24 | 32 | 48 | 64 | 96) && !custom_sizes.contains(&sz) {
+                    custom_sizes.push(sz);
+                }
+            }
+            if !custom_sizes.is_empty() {
+                break;
+            }
+        }
+    }
+    custom_sizes.sort();
+    custom_sizes
+}
+
+fn refresh_icon_cache_if_needed(target_dir: &Path) {
+    if target_dir.join("index.theme").is_file()
+        && let Some(gtk_cache) = find_user_tool("gtk-update-icon-cache")
+            .or_else(|| find_user_tool("gtk4-update-icon-cache"))
+        {
+            let _ = run_cmd_timeout(
+                &gtk_cache,
+                &["-f", "-t", &target_dir.display().to_string()],
+                None,
+                Duration::from_secs(20),
+            );
+        }
 }
 
 /// Downloads & atomically installs an updated Icon, Cursor, or GTK/Shell theme from a release archive or source tarball,
 /// automatically preserving custom Xcursor pixel sizes (like `14px` in `GoogleDot-Black-14`) and creating a rollback backup!
+#[allow(clippy::too_many_arguments)]
 pub fn apply_theme_archive_update<F>(
     theme_name: &str,
     target_dir: &Path,
@@ -535,35 +647,9 @@ where
     let curl = find_in_path("curl")
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "curl bulunamadı"))?;
 
-    // 1. Detect existing custom Xcursor sizes BEFORE touching the target (e.g. `14px` in `GoogleDot-Black-14`!)
-    let mut custom_sizes: Vec<u32> = Vec::new();
-    if let (_, Some(suffix_sz)) = strip_size_suffix(theme_name) {
-        custom_sizes.push(suffix_sz);
-    }
-    let default_cur = target_dir.join("cursors/default");
-    if let Ok(cur_bytes) = fs::read(&default_cur) {
-        for sz in inspect_xcursor_sizes(&cur_bytes) {
-            if sz < 22 && !custom_sizes.contains(&sz) {
-                custom_sizes.push(sz);
-            }
-        }
-    }
-    custom_sizes.sort();
-
-    // Detect if existing directory had a self-referencing compatibility symlink (like `GoogleDot-Black-14/GoogleDot-Black -> ...`)
-    let preserved_compat_link: Option<(String, PathBuf)> = fs::read_dir(target_dir)
-        .ok()
-        .and_then(|entries| {
-            for e in entries.flatten() {
-                if e.path().symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-                    let lname = e.file_name().to_string_lossy().to_string();
-                    if let Ok(tgt) = fs::read_link(e.path()) {
-                        return Some((lname, tgt));
-                    }
-                }
-            }
-            None
-        });
+    // 1. Detect existing custom Xcursor sizes & symlinks BEFORE touching the target
+    let custom_sizes = detect_custom_cursor_sizes(theme_name, target_dir);
+    let preserved_links = collect_top_level_symlinks(target_dir);
 
     let parent = target_dir
         .parent()
@@ -575,10 +661,15 @@ where
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&stage_root)?;
 
     let result = (|| -> io::Result<()> {
-        let ext_guess = if download_url.ends_with(".zip") {
+        let url_path = download_url.split(['?', '#']).next().unwrap_or(download_url).to_ascii_lowercase();
+        let ext_guess = if url_path.ends_with(".zip") {
             "archive.zip"
-        } else if download_url.ends_with(".tar.xz") {
+        } else if url_path.ends_with(".tar.xz") || url_path.ends_with(".txz") {
             "archive.tar.xz"
+        } else if url_path.ends_with(".tar.bz2") || url_path.ends_with(".tbz2") {
+            "archive.tar.bz2"
+        } else if url_path.ends_with(".tar.zst") {
+            "archive.tar.zst"
         } else {
             "archive.tar.gz"
         };
@@ -639,8 +730,8 @@ where
             ));
         }
 
-        // Preserve compatibility symlink if previous dir had one
-        if let Some((lname, ltgt)) = preserved_compat_link {
+        // Preserve compatibility symlinks if previous dir had any
+        for (lname, ltgt) in preserved_links {
             let link_dest = found_theme.join(&lname);
             if link_dest.symlink_metadata().is_err() {
                 let _ = symlink(ltgt, link_dest);
@@ -682,7 +773,7 @@ where
         // Atomic swap (`target_dir` <-> `found_theme`)
         let prev_swap = parent.join(format!(".{theme_name}.refit-prev"));
         let _ = fs::remove_dir_all(&prev_swap);
-        let had_existing = target_dir.exists();
+        let had_existing = target_dir.symlink_metadata().is_ok();
         if had_existing {
             fs::rename(target_dir, &prev_swap)?;
         }
@@ -696,17 +787,7 @@ where
             let _ = fs::remove_dir_all(&prev_swap);
         }
 
-        // Refresh GTK icon cache if index.theme is present
-        if target_dir.join("index.theme").is_file() {
-            if let Some(gtk_cache) = find_user_tool("gtk-update-icon-cache") {
-                let _ = run_cmd_timeout(
-                    &gtk_cache,
-                    &["-f", "-t", &target_dir.display().to_string()],
-                    None,
-                    Duration::from_secs(20),
-                );
-            }
-        }
+        refresh_icon_cache_if_needed(target_dir);
         on_log(&format!("[tema] `{theme_name}` başarıyla `{new_version}` sürümüne güncellendi!\n"));
         Ok(())
     })();
@@ -717,6 +798,7 @@ where
 
 /// Applies an already-downloaded local archive file onto `target_dir` with full Xcursor size synthesis,
 /// `.tar.zst` rollback backup, atomic directory swap, and `.refit-manifest.json` persistence.
+#[allow(clippy::too_many_arguments)]
 pub fn install_local_theme_archive<F>(
     theme_name: &str,
     target_dir: &Path,
@@ -730,18 +812,8 @@ pub fn install_local_theme_archive<F>(
 where
     F: FnMut(&str),
 {
-    let mut custom_sizes: Vec<u32> = Vec::new();
-    if let (_, Some(suffix_sz)) = strip_size_suffix(theme_name) {
-        custom_sizes.push(suffix_sz);
-    }
-    if let Ok(cur_bytes) = fs::read(target_dir.join("cursors/default")) {
-        for sz in inspect_xcursor_sizes(&cur_bytes) {
-            if sz < 22 && !custom_sizes.contains(&sz) {
-                custom_sizes.push(sz);
-            }
-        }
-    }
-    custom_sizes.sort();
+    let custom_sizes = detect_custom_cursor_sizes(theme_name, target_dir);
+    let preserved_links = collect_top_level_symlinks(target_dir);
 
     let parent = target_dir
         .parent()
@@ -763,6 +835,12 @@ where
             let count = inject_custom_xcursor_sizes_in_dir(&found_theme.join("cursors"), &custom_sizes)?;
             on_log(&format!("[tema] {} imleç dosyasına {:?} px işlendi.\n", count, custom_sizes));
         }
+        for (lname, ltgt) in preserved_links {
+            let link_dest = found_theme.join(&lname);
+            if link_dest.symlink_metadata().is_err() {
+                let _ = symlink(ltgt, link_dest);
+            }
+        }
         let manifest = ThemeInstallManifest {
             source_url: source_repo_url.to_string(),
             strategy: "release_archive".into(),
@@ -779,7 +857,7 @@ where
         let _ = backup_theme_directory(target_dir, backups_dir, theme_name)?;
         let prev_swap = parent.join(format!(".{theme_name}.refit-prev"));
         let _ = fs::remove_dir_all(&prev_swap);
-        let had_existing = target_dir.exists();
+        let had_existing = target_dir.symlink_metadata().is_ok();
         if had_existing {
             fs::rename(target_dir, &prev_swap)?;
         }
@@ -792,6 +870,7 @@ where
         if had_existing {
             let _ = fs::remove_dir_all(&prev_swap);
         }
+        refresh_icon_cache_if_needed(target_dir);
         Ok(())
     })();
 

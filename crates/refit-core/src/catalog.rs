@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Declarative 42-Provider Universal Package Manager & Ecosystem Auto-Detection Catalog
+// Declarative Arch/CachyOS & Developer Ecosystem Auto-Detection Catalog
 // Probes binary/socket/profile/config/cache presence in < 3 ms with zero subprocess overhead.
 
 use crate::preflight::{find_in_path, find_user_tool};
@@ -29,7 +29,7 @@ impl ProviderCapability {
 pub fn capability_for_provider(id: &str) -> ProviderCapability {
     match id {
         "flatpak-unused" => ProviderCapability::CleanupOnly,
-        "asdf" | "volta" | "conda" => ProviderCapability::DetectOnly,
+        "asdf" | "volta" | "conda" | "appimage" => ProviderCapability::DetectOnly,
         _ => ProviderCapability::ScanAndUpdate,
     }
 }
@@ -131,118 +131,8 @@ pub const PROVIDER_CATALOG: &[CatalogDef] = &[
         cache_candidates: &["~/.cache/pikaur"],
         description: "Minimal bağımlılıklı AUR derleme ve güncelleme aracı",
     },
-    CatalogDef {
-        id: "apt",
-        name: "APT (Debian / Ubuntu / Mint / Pop!_OS)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["apt", "apt-get"],
-        probe_paths: &[],
-        config_candidates: &["/etc/apt/sources.list", "/etc/apt/sources.list.d"],
-        cache_candidates: &["/var/cache/apt/archives"],
-        description: "Debian ve Ubuntu ailesi sistem paket yöneticisi",
-    },
-    CatalogDef {
-        id: "dnf5",
-        name: "DNF5 (Fedora 41+ / Nobara / Ultramarine)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["dnf5"],
-        probe_paths: &[],
-        config_candidates: &["/etc/dnf/dnf.conf"],
-        cache_candidates: &["/var/cache/libdnf5"],
-        description: "Yeni nesil C++ tabanlı Fedora RPM paket yöneticisi",
-    },
-    CatalogDef {
-        id: "dnf",
-        name: "DNF4 / YUM (RHEL / Alma / Rocky)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["dnf"],
-        probe_paths: &[],
-        config_candidates: &["/etc/dnf/dnf.conf", "/etc/yum.repos.d"],
-        cache_candidates: &["/var/cache/dnf"],
-        description: "Kurumsal RPM tabanlı dağıtımlar için paket yöneticisi",
-    },
-    CatalogDef {
-        id: "rpm-ostree",
-        name: "rpm-ostree (Silverblue / Kinoite / Bazzite)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["rpm-ostree"],
-        probe_paths: &[],
-        config_candidates: &["/etc/rpm-ostreed.conf"],
-        cache_candidates: &["/ostree/repo"],
-        description: "Atomik / değişmez (immutable) Fedora ve Universal Blue imaj güncelleyici",
-    },
-    CatalogDef {
-        id: "bootc",
-        name: "bootc (Bootable Containers)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["bootc"],
-        probe_paths: &[],
-        config_candidates: &["/etc/containers/policy.json"],
-        cache_candidates: &["/ostree/bootc"],
-        description: "OCI konteyner tabanlı yeni nesil atomik işletim sistemi güncelleyici",
-    },
-    CatalogDef {
-        id: "zypper",
-        name: "Zypper (openSUSE Tumbleweed / Leap)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["zypper"],
-        probe_paths: &[],
-        config_candidates: &["/etc/zypp/zypp.conf"],
-        cache_candidates: &["/var/cache/zypp"],
-        description: "openSUSE yuvarlanan (dup) ve kararlı (Leap) paket yöneticisi",
-    },
-    CatalogDef {
-        id: "xbps",
-        name: "XBPS (Void Linux)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["xbps-install"],
-        probe_paths: &[],
-        config_candidates: &["/etc/xbps.d", "/usr/share/xbps.d"],
-        cache_candidates: &["/var/cache/xbps"],
-        description: "Void Linux ikili paket sistemi",
-    },
-    CatalogDef {
-        id: "apk",
-        name: "APK (Alpine / postmarketOS / Chimera)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["apk"],
-        probe_paths: &["/sbin/apk"],
-        config_candidates: &["/etc/apk/repositories"],
-        cache_candidates: &["/var/cache/apk"],
-        description: "Alpine Linux hafif ve hızlı paket yöneticisi",
-    },
-    CatalogDef {
-        id: "emerge",
-        name: "Portage / Emerge (Gentoo)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["emerge"],
-        probe_paths: &["/usr/bin/emerge"],
-        config_candidates: &["/etc/portage/make.conf"],
-        cache_candidates: &["/var/cache/distfiles"],
-        description: "Gentoo Linux kaynak tabanlı Portage paket yöneticisi",
-    },
-    CatalogDef {
-        id: "eopkg",
-        name: "eopkg (Solus)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["eopkg"],
-        probe_paths: &[],
-        config_candidates: &["/etc/eopkg/eopkg.conf"],
-        cache_candidates: &["/var/cache/eopkg"],
-        description: "Solus işletim sistemi paket yöneticisi",
-    },
-    CatalogDef {
-        id: "nixos",
-        name: "NixOS Sistem Nesli (nixos-rebuild)",
-        kind: ProviderKind::OsSystem,
-        probe_bins: &["nixos-rebuild"],
-        probe_paths: &["/run/current-system/sw/bin/nixos-rebuild"],
-        config_candidates: &["/etc/nixos/flake.nix", "/etc/nixos/configuration.nix"],
-        cache_candidates: &["/nix/var/nix/profiles/system"],
-        description: "Deklaratif ve atomik geri dönüşlü NixOS sistem güncelleyici",
-    },
 
-    // --- 16..23: Universal App, Container & Cross-Distro Package Managers ---
+    // --- Universal App, Container & Cross-Platform Package Managers ---
     CatalogDef {
         id: "flatpak",
         name: "Flatpak (Flathub ve Masaüstü Çalışma Zamanları)",
@@ -284,32 +174,12 @@ pub const PROVIDER_CATALOG: &[CatalogDef] = &[
         description: "Dağıtım bağımsız kullanıcı alanı CLI formülleri",
     },
     CatalogDef {
-        id: "nix",
-        name: "Nix Kullanıcı Profili (nix profile / nix-env)",
-        kind: ProviderKind::UniversalApp,
-        probe_bins: &["nix", "nix-env"],
-        probe_paths: &["/nix/var/nix/profiles/default/bin/nix"],
-        config_candidates: &["~/.config/nix/nix.conf", "/etc/nix/nix.conf"],
-        cache_candidates: &["~/.cache/nix"],
-        description: "Herhangi bir Linux dağıtımında çalışan Nix kullanıcı paketleri",
-    },
-    CatalogDef {
-        id: "guix",
-        name: "GNU Guix",
-        kind: ProviderKind::UniversalApp,
-        probe_bins: &["guix"],
-        probe_paths: &[],
-        config_candidates: &["~/.config/guix/channels.scm"],
-        cache_candidates: &["~/.cache/guix"],
-        description: "Fonksiyonel ve işlemsel geri dönüşlü GNU Guix paket yöneticisi",
-    },
-    CatalogDef {
         id: "appimage",
         name: "AppImage ve Taşınabilir Uygulamalar",
         kind: ProviderKind::UniversalApp,
         probe_bins: &["appimageupdatetool"],
         probe_paths: &[],
-        config_candidates: &["~/.local/share/refit/assets.json"],
+        config_candidates: &["~/.config/refit/assets.json"],
         cache_candidates: &["~/Applications"],
         description: "~/Applications ve özel varlık kayıtlarındaki taşınabilir AppImage paketleri",
     },
@@ -421,16 +291,6 @@ pub const PROVIDER_CATALOG: &[CatalogDef] = &[
         config_candidates: &["~/.config/pnpm/rc"],
         cache_candidates: &["~/.local/share/pnpm/store"],
         description: "İçerik adresli hızlı global Node.js paket yöneticisi",
-    },
-    CatalogDef {
-        id: "yarn",
-        name: "Yarn Global",
-        kind: ProviderKind::DeveloperLang,
-        probe_bins: &["yarn"],
-        probe_paths: &[],
-        config_candidates: &["~/.yarnrc", "~/.yarnrc.yml"],
-        cache_candidates: &["~/.cache/yarn"],
-        description: "Yarn klasik/berry global CLI araçları",
     },
     CatalogDef {
         id: "deno",
@@ -556,11 +416,10 @@ fn expand_home_candidate(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
 
 fn first_existing_candidate(candidates: &[&str], home: Option<&Path>) -> Option<String> {
     for &c in candidates {
-        if let Some(p) = expand_home_candidate(c, home) {
-            if p.exists() {
+        if let Some(p) = expand_home_candidate(c, home)
+            && p.exists() {
                 return Some(p.display().to_string());
             }
-        }
     }
     None
 }
@@ -575,12 +434,6 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
     if def.id == "hatter" {
         if let Some(bin) = find_user_tool("hatter-update") {
             return Some(bin);
-        }
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let mf = home.join(".local/share/hatter/current/manifest.json");
-            if mf.is_file() {
-                return Some(mf);
-            }
         }
         return None;
     }
@@ -606,13 +459,11 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
             if let Ok(entries) = std::fs::read_dir(&desktop_dir) {
                 for entry in entries.flatten() {
                     let p = entry.path();
-                    if p.extension().and_then(|s| s.to_str()) == Some("desktop") {
-                        if let Ok(txt) = std::fs::read_to_string(&p) {
-                            if txt.contains(".AppImage") || txt.contains(".appimage") {
+                    if p.extension().and_then(|s| s.to_str()) == Some("desktop")
+                        && let Ok(txt) = std::fs::read_to_string(&p)
+                            && (txt.contains(".AppImage") || txt.contains(".appimage")) {
                                 return Some(desktop_dir);
                             }
-                        }
-                    }
                 }
             }
         }
@@ -621,12 +472,10 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
     if def.id == "gnome-extensions" {
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
             let ext_dir = home.join(".local/share/gnome-shell/extensions");
-            if ext_dir.is_dir() {
-                if let Some(bin) = find_user_tool("gnome-extensions").or_else(|| find_in_path("gnome-extensions")) {
+            if ext_dir.is_dir()
+                && let Some(bin) = find_user_tool("gnome-extensions").or_else(|| find_in_path("gnome-extensions")) {
                     return Some(bin);
                 }
-                return Some(ext_dir);
-            }
         }
         return None;
     }
@@ -644,7 +493,7 @@ pub fn resolve_catalog_location(def: &CatalogDef) -> Option<PathBuf> {
     None
 }
 
-/// Fast-probes all 43 supported package managers & watchers (< 3 ms, zero child processes).
+/// Fast-probes all supported package managers & watchers (< 3 ms, zero child processes).
 pub fn probe_all_providers(settings: &RefitSettings) -> Vec<ProviderStatus> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     PROVIDER_CATALOG
@@ -681,10 +530,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_covers_at_least_35_distinct_providers_and_probes_cleanly() {
+    fn catalog_covers_arch_providers_and_probes_cleanly() {
         assert!(
-            PROVIDER_CATALOG.len() >= 42,
-            "Expected >=42 providers, got {}",
+            PROVIDER_CATALOG.len() >= 25,
+            "Expected >=25 providers, got {}",
             PROVIDER_CATALOG.len()
         );
         let mut ids = std::collections::HashSet::new();

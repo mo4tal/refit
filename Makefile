@@ -4,7 +4,7 @@ BUILD_DIR = build
 ZIP_FILE = $(BUILD_DIR)/$(UUID).shell-extension.zip
 CARGO_FLAGS ?=
 
-.PHONY: all build schemas locales check-ego test pack-ego verify-all install install-companion-user install-extension install-root-helper uninstall clean
+.PHONY: all build schemas locales check-ego test pack-ego verify-all install install-companion-user install-extension uninstall clean
 
 all: schemas locales test check-ego
 
@@ -29,10 +29,6 @@ install-companion-user:
 install-extension: pack-ego
 	gnome-extensions install --force "$(ZIP_FILE)"
 
-install-root-helper:
-	install -Dm755 target/release/refit-helper /usr/local/libexec/refit-helper
-	install -Dm644 packaging/polkit/dev.mo4tal.Refit.policy /usr/share/polkit-1/actions/dev.mo4tal.Refit.policy
-
 uninstall:
 	rm -f "$(HOME)/.local/bin/refitd" "$(HOME)/.local/bin/refit-gui" "$(HOME)/.local/bin/refit-tui"
 	rm -f "$(HOME)/.local/share/dbus-1/services/dev.mo4tal.Refit.service"
@@ -45,7 +41,6 @@ uninstall:
 verify-all: all pack-ego
 	cargo test $(CARGO_FLAGS) --workspace
 	cargo build $(CARGO_FLAGS) --release --workspace
-	./target/release/refit-helper --self-test
 	./target/release/refit-tui --smoke-test
 	NO_COLOR=1 ./target/release/refit-tui --smoke-test
 

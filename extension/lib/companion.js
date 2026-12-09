@@ -19,6 +19,9 @@ const MANAGER_XML = `
     <method name="GetSnapshot">
       <arg type="s" name="json" direction="out"/>
     </method>
+    <method name="GetLastRunManifest">
+      <arg type="s" name="json" direction="out"/>
+    </method>
     <method name="GetCheckpoints">
       <arg type="u" name="limit" direction="in"/>
       <arg type="s" name="json" direction="out"/>
@@ -95,6 +98,7 @@ export class CompanionBridge {
         this._callbacks = callbacks;
         this._proxy = null;
         this._signalIds = [];
+        this._gobjectSignalIds = [];
         this._available = false;
         this._destroyed = false;
     }
@@ -174,7 +178,7 @@ export class CompanionBridge {
                     COMPANION_OBJECT_PATH,
                     (proxy, err) => (err ? reject(err) : resolve(proxy)),
                     null,
-                    Gio.DBusProxyFlags.NONE
+                    Gio.DBusProxyFlags.DO_NOT_AUTO_START_AT_CONSTRUCTION
                 );
             });
 
@@ -183,6 +187,7 @@ export class CompanionBridge {
                 return false;
             }
 
+            this._proxy.set_default_timeout(120000);
             this._bindSignals();
             this._available = true;
             return true;
@@ -207,6 +212,15 @@ export class CompanionBridge {
                 this._callbacks.onFinished?.({ runId, status, rebootRequired, restartApps });
             })
         );
+
+        this._gobjectSignalIds.push(
+            this._proxy.connect('notify::g-name-owner', () => {
+                if (!this._proxy?.g_name_owner) {
+                    this._available = false;
+                    this._callbacks.onDaemonLost?.();
+                }
+            })
+        );
     }
 
     async checkUpdates(force = false) {
@@ -220,6 +234,13 @@ export class CompanionBridge {
         if (!this.available)
             return null;
         const [json] = await this._proxy.GetSnapshotAsync();
+        return JSON.parse(json);
+    }
+
+    async getLastRunManifest() {
+        if (!this.available)
+            return null;
+        const [json] = await this._proxy.GetLastRunManifestAsync();
         return JSON.parse(json);
     }
 
@@ -258,11 +279,27 @@ export class CompanionBridge {
         return JSON.parse(json);
     }
 
+    async setProviderEnabled(providerId, enabled) {
+        if (!this.available)
+            return false;
+        await this._proxy.SetProviderEnabledAsync(providerId, Boolean(enabled));
+        return true;
+    }
+
     /** Synchronous cleanup for GNOME Shell 51+ compliance. */
     destroy() {
         this._destroyed = true;
         this._available = false;
         if (this._proxy) {
+            const gobjectIds = this._gobjectSignalIds;
+            this._gobjectSignalIds = [];
+            for (const id of gobjectIds) {
+                try {
+                    this._proxy.disconnect(id);
+                } catch {
+                    // Signal may already be disconnected
+                }
+            }
             const ids = this._signalIds;
             this._signalIds = [];
             for (const id of ids) {

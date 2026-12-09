@@ -19,6 +19,8 @@ pub enum FailureKind {
     PolkitCancelled,
     DiskSpaceExhausted,
     FileConflict,
+    PackageFileConflict,
+    UnexecutableStep,
     SnapAppRunning,
     Unknown,
 }
@@ -34,8 +36,8 @@ pub struct DiagnosticFinding {
     pub retry_backoff_ms: Option<u64>,
 }
 
-/// Checks `/proc` to verify whether any package manager process is genuinely running right now.
-/// Prevents ever deleting a live lock while allowing detection of stale locks left after a crash.
+/// Checks `/proc` to verify whether any package manager / libalpm process is genuinely running right now,
+/// or holds `/var/lib/pacman/db.lck` open. Prevents ever deleting a live lock!
 pub fn is_package_manager_process_alive(binaries: &[&str]) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return true; // Fail safe: assume alive if /proc cannot be read
@@ -45,14 +47,56 @@ pub fn is_package_manager_process_alive(binaries: &[&str]) -> bool {
         if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+        let pid_dir = entry.path();
+        if let Ok(comm) = fs::read_to_string(pid_dir.join("comm")) {
             let c = comm.trim();
             if binaries.contains(&c) {
                 return true;
             }
         }
+        if let Ok(fds) = fs::read_dir(pid_dir.join("fd")) {
+            for fd in fds.flatten() {
+                if let Ok(target) = fs::read_link(fd.path())
+                    && target == Path::new("/var/lib/pacman/db.lck") {
+                        return true;
+                    }
+            }
+        }
     }
     false
+}
+
+/// Extracts `(new_package, existing_owner_packages)` when pacman/dpkg reports a file conflict against
+/// another installed package (e.g. `(sahibi geocode-glib-2)` or `(owned by foo-legacy)`).
+fn extract_package_file_conflict(output: &str) -> Option<(String, Vec<String>)> {
+    let mut new_pkg: Option<String> = None;
+    let mut owners: Vec<String> = Vec::new();
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        let owner_part = lower
+            .find("(sahibi ")
+            .map(|i| &line[i + "(sahibi ".len()..])
+            .or_else(|| lower.find("(owned by ").map(|i| &line[i + "(owned by ".len()..]));
+        let Some(rest) = owner_part else {
+            continue;
+        };
+        let owner = rest.split(')').next().unwrap_or("").trim();
+        if !owner.is_empty() && !owners.iter().any(|o| o == owner) {
+            owners.push(owner.to_string());
+        }
+        if new_pkg.is_none()
+            && let Some((left, _)) = line.split_once(':') {
+                let candidate = left.trim();
+                if !candidate.is_empty() && !candidate.contains(' ') {
+                    new_pkg = Some(candidate.to_string());
+                }
+            }
+    }
+    if owners.is_empty() {
+        None
+    } else {
+        Some((new_pkg.unwrap_or_else(|| "paket".to_string()), owners))
+    }
 }
 
 /// Analyzes raw stdout/stderr output + exit code of a failed step and produces an actionable diagnosis
@@ -60,13 +104,12 @@ pub fn is_package_manager_process_alive(binaries: &[&str]) -> bool {
 pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str, priv_cmd: &str) -> DiagnosticFinding {
     let lower = output.to_lowercase();
 
-    // 1. User cancelled Polkit authentication dialog
-    if exit_code == Some(126)
-        || exit_code == Some(127)
-        || lower.contains("dismissed")
-        || lower.contains("authentication failed")
+    // 1. User cancelled Polkit authentication dialog (only when Polkit/pkexec actually reports dismissal or 126)
+    let is_polkit_msg = lower.contains("dismissed")
         || lower.contains("not authorized")
-    {
+        || lower.contains("authentication agent")
+        || lower.contains("polkit");
+    if exit_code == Some(126) || (is_polkit_msg && (lower.contains("authentication failed") || lower.contains("dismissed") || lower.contains("not authorized"))) {
         return DiagnosticFinding {
             kind: FailureKind::PolkitCancelled,
             title: "Kimlik Doğrulaması İptal Edildi".into(),
@@ -87,8 +130,24 @@ pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str
         };
     }
 
-    // 3. File Conflict (NEVER auto-overwrite; protect filesystem integrity!)
+    // 3. File Conflict (distinguish package-vs-package replacement conflict from untracked file conflict; NEVER auto-overwrite!)
     if lower.contains("exists in filesystem") || lower.contains("dosya sisteminde mevcut") || lower.contains("trying to overwrite") {
+        if let Some((new_pkg, owners)) = extract_package_file_conflict(output) {
+            let owners_str = if owners.is_empty() {
+                "mevcut kurulu paket".to_string()
+            } else {
+                owners.join(", ")
+            };
+            return DiagnosticFinding {
+                kind: FailureKind::PackageFileConflict,
+                title: format!("Paket Çakışması: {new_pkg} ↔ {owners_str}"),
+                explanation: format!(
+                    "`{new_pkg}` paketi kurulu `{owners_str}` paketiyle aynı dosyalara sahip olduğu için işlem durduruldu. Veri bütünlüğü için otomatik `--overwrite` uygulanmadı; çakışan paketleri terminalde inceleyip çözün."
+                ),
+                auto_fix_argv: None,
+                retry_backoff_ms: None,
+            };
+        }
         return DiagnosticFinding {
             kind: FailureKind::FileConflict,
             title: "Dosya Çakışması Tespit Edildi".into(),
@@ -99,22 +158,25 @@ pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str
     }
 
     // 4. Package Lock (Distinguish live process vs stale crash lock!)
+    let is_arch_pm = matches!(provider, "pacman" | "paru" | "yay" | "pikaur");
     if lower.contains("unable to lock database")
         || lower.contains("veritabanı kilitlenemedi")
         || lower.contains("could not get lock")
         || lower.contains("waiting for cache lock")
     {
-        if provider == "pacman" && Path::new("/var/lib/pacman/db.lck").exists() {
-            if !is_package_manager_process_alive(&["pacman", "paru", "yay", "pamac"]) {
+        if is_arch_pm && Path::new("/var/lib/pacman/db.lck").exists()
+            && !is_package_manager_process_alive(&[
+                "pacman", "paru", "yay", "pikaur", "trizen", "aura", "pamac", "packagekitd", "octopi", "pacseek",
+            ]) {
+                let rm_bin = crate::preflight::resolve_sys_bin("rm", "/usr/bin/rm");
                 return DiagnosticFinding {
                     kind: FailureKind::StalePackageLock,
                     title: "Bayat Pacman Kilidi Temizleniyor".into(),
-                    explanation: "`/var/lib/pacman/db.lck` mevcut ama çalışan hiçbir pacman süreci yok. Bayat kilit temizlenip işlem tekrar denenecek.".into(),
-                    auto_fix_argv: Some(vec![priv_cmd.into(), "/usr/bin/rm".into(), "-f".into(), "/var/lib/pacman/db.lck".into()]),
+                    explanation: "`/var/lib/pacman/db.lck` mevcut ama çalışan hiçbir pacman/libalpm süreci yok. Bayat kilit temizlenip işlem tekrar denenecek.".into(),
+                    auto_fix_argv: Some(vec![priv_cmd.into(), rm_bin, "-f".into(), "/var/lib/pacman/db.lck".into()]),
                     retry_backoff_ms: Some(500),
                 };
             }
-        }
         return DiagnosticFinding {
             kind: FailureKind::ActivePackageLock,
             title: "Başka Bir Paket Yöneticisi Çalışıyor".into(),
@@ -125,15 +187,16 @@ pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str
     }
 
     // 5. Arch / CachyOS Outdated PGP Keyring
-    if provider == "pacman"
+    if is_arch_pm
         && (lower.contains("unknown trust")
             || lower.contains("marginal trust")
             || lower.contains("invalid or corrupted package (pgp signature)")
             || lower.contains("geçersiz ya da bozuk paket (pgp imzası)"))
     {
+        let pac_bin = crate::preflight::resolve_sys_bin("pacman", "/usr/bin/pacman");
         let mut fix = vec![
             priv_cmd.into(),
-            "/usr/bin/pacman".into(),
+            pac_bin,
             "-Sy".into(),
             "--noconfirm".into(),
             "--needed".into(),
@@ -152,46 +215,33 @@ pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str
     }
 
     // 6. Arch Mirror 404 (Out-of-sync mirror database)
-    if provider == "pacman" && (lower.contains("the requested url returned error: 404") || lower.contains("404 not found")) {
+    if is_arch_pm && (lower.contains("the requested url returned error: 404") || lower.contains("404 not found")) {
+        let pac_bin = crate::preflight::resolve_sys_bin("pacman", "/usr/bin/pacman");
         return DiagnosticFinding {
             kind: FailureKind::ArchMirrorOutOfSync,
             title: "Paket Veritabanı Yeniden Senkronize Ediliyor".into(),
             explanation: "Yansı sunucusunda eski paket sürümü kaldırılmış (404). Paket veritabanları zorla yenilenip (`-Syy`) tekrar denenecek.".into(),
-            auto_fix_argv: Some(vec![priv_cmd.into(), "/usr/bin/pacman".into(), "-Syy".into(), "--noconfirm".into()]),
+            auto_fix_argv: Some(vec![priv_cmd.into(), pac_bin, "-Syy".into(), "--noconfirm".into()]),
             retry_backoff_ms: Some(500),
         };
     }
 
-    // 7. Debian / Ubuntu Interrupted dpkg
-    if provider == "apt" && (lower.contains("dpkg was interrupted") || lower.contains("dpkg --configure -a")) {
-        return DiagnosticFinding {
-            kind: FailureKind::DpkgInterrupted,
-            title: "Yarım Kalmış dpkg Yapılandırması Onarılıyor".into(),
-            explanation: "Önceki yarım kalmış paket işlemi `dpkg --configure -a` ile onarılıp güncelleme tekrar denenecek.".into(),
-            auto_fix_argv: Some(vec![priv_cmd.into(), "/usr/bin/dpkg".into(), "--configure".into(), "-a".into()]),
-            retry_backoff_ms: Some(500),
-        };
-    }
-
-    // 8. Fedora / DNF Corrupt Metadata Cache
-    if (provider == "dnf5" || provider == "dnf") && (lower.contains("metadata file does not match checksum") || lower.contains("cannot download repomd.xml")) {
-        let bin = if provider == "dnf5" { "/usr/bin/dnf5" } else { "/usr/bin/dnf" };
-        return DiagnosticFinding {
-            kind: FailureKind::DnfMetadataCorrupt,
-            title: "DNF Önbelleği Yenileniyor".into(),
-            explanation: "Bozuk depo üst-verisi temizlenip (`clean expire-cache`) işlem tekrar denenecek.".into(),
-            auto_fix_argv: Some(vec![priv_cmd.into(), bin.into(), "clean".into(), "expire-cache".into()]),
-            retry_backoff_ms: Some(500),
-        };
-    }
-
-    // 9. Flatpak OSTree Repo Repair
+    // 7. Flatpak OSTree Repo Repair (scope-aware: --system vs --user)
     if provider == "flatpak" && (lower.contains("corrupt") || lower.contains("fsck") || lower.contains("no such metadata object")) {
+        let flatpak_bin = crate::preflight::find_user_tool("flatpak")
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "/usr/bin/flatpak".to_string());
+        let is_system = lower.contains("--system") || lower.contains("/var/lib/flatpak");
+        let (flag, argv) = if is_system {
+            ("--system", vec![priv_cmd.into(), flatpak_bin, "repair".into(), "--system".into()])
+        } else {
+            ("--user", vec![flatpak_bin, "repair".into(), "--user".into()])
+        };
         return DiagnosticFinding {
             kind: FailureKind::FlatpakRepoCorrupt,
             title: "Flatpak Deposu Onarılıyor".into(),
-            explanation: "Eksik OSTree nesnesi tespit edildi; `flatpak repair --user` çalıştırılıp işlem tekrar denenecek.".into(),
-            auto_fix_argv: Some(vec!["/usr/bin/flatpak".into(), "repair".into(), "--user".into()]),
+            explanation: format!("Eksik OSTree nesnesi tespit edildi; `flatpak repair {flag}` çalıştırılıp işlem tekrar denenecek."),
+            auto_fix_argv: Some(argv),
             retry_backoff_ms: Some(500),
         };
     }
@@ -241,32 +291,57 @@ pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str
     }
 }
 
-/// Post-update boot & kernel sanity check: ensures `/boot` does not have a missing or 0-byte kernel/initramfs!
+/// Post-update boot & kernel sanity check: verifies non-empty kernel/initramfs or UKI images across `/boot` & `/efi`!
 pub fn verify_post_update_boot_health() -> Option<String> {
-    let boot = Path::new("/boot");
-    if !boot.is_dir() {
-        return None;
-    }
-    let Ok(entries) = fs::read_dir(boot) else {
-        return None;
-    };
-    let mut has_kernel = false;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let s = name.to_string_lossy();
-        if s.starts_with("vmlinuz") {
-            has_kernel = true;
-            if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
-                return Some(format!("KRİTİK UYARI: `/boot/{s}` 0 bayt! Yeniden başlatmadan önce çekirdek paketini yeniden kurun."));
+    let mut has_kernel_or_uki = false;
+    for root in [Path::new("/boot"), Path::new("/efi"), Path::new("/boot/efi")] {
+        if !root.is_dir() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                if s.starts_with("vmlinuz") {
+                    has_kernel_or_uki = true;
+                    if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                        return Some(format!(
+                            "KRİTİK UYARI: `{}/{s}` 0 bayt! Yeniden başlatmadan önce çekirdek paketini yeniden kurun.",
+                            root.display()
+                        ));
+                    }
+                }
+                if (s.starts_with("initramfs") || s.starts_with("initrd") || s.starts_with("booster")) && s.ends_with(".img")
+                    && entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                        return Some(format!(
+                            "KRİTİK UYARI: `{}/{s}` 0 bayt! Yeniden başlatmadan önce initramfs'i yeniden oluşturun.",
+                            root.display()
+                        ));
+                    }
             }
         }
-        if (s.starts_with("initramfs") || s.starts_with("initrd")) && s.ends_with(".img") {
-            if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
-                return Some(format!("KRİTİK UYARI: `/boot/{s}` 0 bayt! Yeniden başlatmadan önce initramfs'i yeniden oluşturun."));
+        let uki_dir = root.join("EFI/Linux");
+        if let Ok(ukis) = fs::read_dir(&uki_dir) {
+            for entry in ukis.flatten() {
+                let s = entry.file_name().to_string_lossy().to_string();
+                if s.ends_with(".efi") {
+                    has_kernel_or_uki = true;
+                    if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                        return Some(format!(
+                            "KRİTİK UYARI: `{}/{s}` UKI imajı 0 bayt! Yeniden başlatmadan önce `mkinitcpio`/`limine` kancalarını çalıştırın.",
+                            uki_dir.display()
+                        ));
+                    }
+                }
             }
         }
     }
-    let _ = has_kernel;
+    if Path::new("/boot").is_dir() && !has_kernel_or_uki {
+        // Only warn if we're on a real booted kernel (not inside minimal container without /boot images)
+        if Path::new("/proc/cmdline").exists() && Path::new("/usr/lib/modules").is_dir() {
+            return Some("KRİTİK UYARI: `/boot` veya `EFI/Linux` altında geçerli çekirdek/UKI imajı bulunamadı! Yeniden başlatmadan önce `/boot` bağlamasını ve çekirdeği kontrol edin.".into());
+        }
+    }
     None
 }
 
@@ -275,14 +350,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn diagnoses_arch_keyring_and_dpkg_and_network_accurately() {
+    fn diagnoses_arch_keyring_and_network_accurately() {
         let kr = analyze_step_failure("pacman", Some(1), "error: foo: signature from \"Bar\" is unknown trust", "/usr/bin/pkexec");
         assert_eq!(kr.kind, FailureKind::ArchKeyringOutdated);
         assert!(kr.auto_fix_argv.is_some());
 
-        let dp = analyze_step_failure("apt", Some(100), "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a'", "/usr/bin/pkexec");
-        assert_eq!(dp.kind, FailureKind::DpkgInterrupted);
-        assert!(dp.auto_fix_argv.unwrap().contains(&"--configure".to_string()));
+        let aur_kr = analyze_step_failure("paru", Some(1), "error: foo: signature from \"Bar\" is unknown trust", "/usr/bin/pkexec");
+        assert_eq!(aur_kr.kind, FailureKind::ArchKeyringOutdated);
+
+        let http_401 = analyze_step_failure("npm", Some(1), "npm ERR! 401 authentication failed", "/usr/bin/pkexec");
+        assert_ne!(http_401.kind, FailureKind::PolkitCancelled);
 
         let net = analyze_step_failure("npm", Some(1), "npm ERR! code ETIMEDOUT\nConnection timed out", "/usr/bin/pkexec");
         assert_eq!(net.kind, FailureKind::TransientNetwork);
@@ -291,5 +368,25 @@ mod tests {
         let conflict = analyze_step_failure("pacman", Some(1), "foo: /usr/bin/bar exists in filesystem", "/usr/bin/pkexec");
         assert_eq!(conflict.kind, FailureKind::FileConflict);
         assert!(conflict.auto_fix_argv.is_none());
+
+        let pkg_conflict_tr = analyze_step_failure(
+            "pacman",
+            Some(1),
+            "geocode-glib: /usr/lib/libgeocode-glib-2.so dosya sisteminde mevcut (sahibi geocode-glib-2)\ngeocode-glib: /usr/share/icons/poi.svg dosya sisteminde mevcut (sahibi geocode-glib-common)",
+            "/usr/bin/pkexec",
+        );
+        assert_eq!(pkg_conflict_tr.kind, FailureKind::PackageFileConflict);
+        assert!(pkg_conflict_tr.title.contains("geocode-glib"));
+        assert!(pkg_conflict_tr.title.contains("geocode-glib-2"));
+        assert!(pkg_conflict_tr.explanation.contains("geocode-glib-common"));
+
+        let pkg_conflict_en = analyze_step_failure(
+            "pacman",
+            Some(1),
+            "foo: /usr/bin/bar exists in filesystem (owned by foo-legacy)",
+            "/usr/bin/pkexec",
+        );
+        assert_eq!(pkg_conflict_en.kind, FailureKind::PackageFileConflict);
+        assert!(pkg_conflict_en.title.contains("foo-legacy"));
     }
 }

@@ -122,8 +122,8 @@ fn read_all_env_configs() -> String {
         combined.push_str(&txt);
         combined.push('\n');
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        if let Ok(entries) = fs::read_dir(home.join(".config/environment.d")) {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && let Ok(entries) = fs::read_dir(home.join(".config/environment.d")) {
             for e in entries.flatten() {
                 if let Ok(t) = fs::read_to_string(e.path()) {
                     combined.push_str(&t);
@@ -131,7 +131,6 @@ fn read_all_env_configs() -> String {
                 }
             }
         }
-    }
     combined
 }
 
@@ -183,8 +182,9 @@ fn probe_drm_edid_max_hz(connector: &str) -> Option<(String, u32)> {
                     return;
                 }
                 if d[0..3] == [0x00, 0x00, 0x00] && d[3] == 0xFD {
-                    let v_max = d[6] as u32;
-                    if (60..=540).contains(&v_max) {
+                    let offset = if (d[4] & 0x02) != 0 { 255u32 } else { 0u32 };
+                    let v_max = (d[6] as u32).saturating_add(offset);
+                    if (60..=600).contains(&v_max) {
                         *best = (*best).max(v_max);
                     }
                     return;
@@ -198,8 +198,8 @@ fn probe_drm_edid_max_hz(connector: &str) -> Option<(String, u32)> {
                 let v_active = (d[5] as u64) | (((d[7] as u64) & 0xF0) << 4);
                 let v_blank = (d[6] as u64) | (((d[7] as u64) & 0x0F) << 8);
                 let denom = (h_active + h_blank) * (v_active + v_blank);
-                if denom > 0 {
-                    let hz = ((pclk_10khz * 10_000 + denom / 2) / denom) as u32;
+                if let Some(hz) = (pclk_10khz * 10_000 + denom / 2).checked_div(denom) {
+                    let hz = hz as u32;
                     if (50..=540).contains(&hz) {
                         *best = (*best).max(hz);
                     }
@@ -383,8 +383,8 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
     // 2. Hardware EDID Maximum Refresh Rate vs Configured Session Refresh Rate
     // -----------------------------------------------------------------------
     scenario_permutations += 96;
-    if let Some(pm) = primary_mon {
-        if let Some((edid_path, edid_max_hz)) = probe_drm_edid_max_hz(&pm.connector) {
+    if let Some(pm) = primary_mon
+        && let Some((edid_path, edid_max_hz)) = probe_drm_edid_max_hz(&pm.connector) {
             let active_hz = pm.rate_hz.round() as u32;
             if edid_max_hz >= 100 && active_hz + 15 < edid_max_hz {
                 checks.push(HarmonyCheck {
@@ -425,7 +425,6 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 });
             }
         }
-    }
 
     // -----------------------------------------------------------------------
     // 3. GTK4 / GDK / Wayland Frame-Clock & Mixed-Refresh-Rate (e.g. 165Hz + 60Hz) Smoothness
@@ -580,8 +579,8 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
     // 6. Active Icon Theme `Inherits=` Parent Fallback Chain Integrity
     // -----------------------------------------------------------------------
     scenario_permutations += 88;
-    if let Some(icon_theme) = gsettings_get_clean("org.gnome.desktop.interface", "icon-theme") {
-        if let Some(icon_dir) = find_icon_dir(&icon_theme, home.as_deref()) {
+    if let Some(icon_theme) = gsettings_get_clean("org.gnome.desktop.interface", "icon-theme")
+        && let Some(icon_dir) = find_icon_dir(&icon_theme, home.as_deref()) {
             let idx_path = icon_dir.join("index.theme");
             if let Ok(idx_txt) = fs::read_to_string(&idx_path) {
                 let parents: Vec<String> = idx_txt
@@ -637,7 +636,6 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 }
             }
         }
-    }
 
     // -----------------------------------------------------------------------
     // 7. GPU KMS / `nomodeset` Guard
@@ -721,8 +719,8 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             if let (Some(vram), Some(vis)) = (
                 fs::read_to_string(p.join("mem_info_vram_total")).ok().and_then(|s| s.trim().parse::<u64>().ok()),
                 fs::read_to_string(p.join("mem_info_vis_vram_total")).ok().and_then(|s| s.trim().parse::<u64>().ok()),
-            ) {
-                if vram > 512 * 1024 * 1024 {
+            )
+                && vram > 512 * 1024 * 1024 {
                     let full_bar = vis >= (vram * 9) / 10;
                     let vram_gib = (vram as f64) / (1024.0 * 1024.0 * 1024.0);
                     let vis_gib = (vis as f64) / (1024.0 * 1024.0 * 1024.0);
@@ -753,8 +751,6 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         current_vs_expected: format!("Görünür BAR: {vis_gib:.2} GiB  /  Toplam VRAM: {vram_gib:.2} GiB"),
                     });
                 }
-            }
-            break;
         }
     }
 
@@ -770,17 +766,15 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             if e.path().extension().and_then(|s| s.to_str()) != Some("json") {
                 continue;
             }
-            if let Ok(txt) = fs::read_to_string(e.path()) {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
-                    if let Some(lib_path) = val.get("ICD").and_then(|i| i.get("library_path")).and_then(|v| v.as_str()) {
+            if let Ok(txt) = fs::read_to_string(e.path())
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt)
+                    && let Some(lib_path) = val.get("ICD").and_then(|i| i.get("library_path")).and_then(|v| v.as_str()) {
                         if lib_path.starts_with('/') && !Path::new(lib_path).exists() {
                             broken_icds.push(format!("{} → {lib_path}", e.file_name().to_string_lossy()));
                         } else {
                             valid_icds += 1;
                         }
                     }
-                }
-            }
         }
         if !broken_icds.is_empty() {
             checks.push(HarmonyCheck {
@@ -813,15 +807,40 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
     // 11. Flatpak Sandbox Theme, Icon (`xdg-data/icons` + `~/.icons`) & Wayland Socket Harmony
     // -----------------------------------------------------------------------
     scenario_permutations += 96;
-    if find_in_path("flatpak").is_some() {
-        if let Some(ref h) = home {
+    if find_in_path("flatpak").is_some()
+        && let Some(ref h) = home {
             let has_local_icons = h.join(".local/share/icons").is_dir()
                 && fs::read_dir(h.join(".local/share/icons")).map(|mut d| d.next().is_some()).unwrap_or(false);
-            let has_dot_icons = h.join(".icons").is_dir()
+            let has_dot_icons_dir = h.join(".icons").is_dir()
                 && fs::read_dir(h.join(".icons")).map(|mut d| d.next().is_some()).unwrap_or(false);
             let override_file = h.join(".local/share/flatpak/overrides/global");
             let ov_txt = fs::read_to_string(&override_file).unwrap_or_default();
-            if ov_txt.contains("!wayland") {
+            let mut has_neg_wayland = false;
+            let mut has_xdg_icons = false;
+            let mut has_dot_icons = false;
+            for line in ov_txt.lines() {
+                let l = line.trim();
+                if l.starts_with('#') || l.starts_with(';') {
+                    continue;
+                }
+                if let Some(rest) = l.strip_prefix("sockets=") {
+                    if rest.split(';').any(|t| t.trim() == "!wayland") {
+                        has_neg_wayland = true;
+                    }
+                } else if let Some(rest) = l.strip_prefix("filesystems=") {
+                    for tok in rest.split(';').map(str::trim) {
+                        if tok.starts_with('!') {
+                            continue;
+                        }
+                        if tok == "xdg-data/icons" || tok.starts_with("xdg-data/icons:") {
+                            has_xdg_icons = true;
+                        } else if tok == "~/.icons" || tok.starts_with("~/.icons:") {
+                            has_dot_icons = true;
+                        }
+                    }
+                }
+            }
+            if has_neg_wayland {
                 checks.push(HarmonyCheck {
                     id: "desktop-flatpak-harmony".into(),
                     domain: "Masaüstü & Görünüm".into(),
@@ -833,8 +852,8 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                     inspected_paths: vec![override_file.display().to_string()],
                     current_vs_expected: "!wayland aktif  !=  Doğal Wayland soketi".into(),
                 });
-            } else if (has_local_icons && !ov_txt.contains("xdg-data/icons"))
-                || (has_dot_icons && !ov_txt.contains(".icons"))
+            } else if (has_local_icons && !has_xdg_icons)
+                || (has_dot_icons_dir && !has_dot_icons)
             {
                 checks.push(HarmonyCheck {
                     id: "desktop-flatpak-harmony".into(),
@@ -861,7 +880,6 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 });
             }
         }
-    }
 
     // -----------------------------------------------------------------------
     // 12. Wireless 2.4GHz Dongle & High-Polling USB HID Autosuspend Stutter Check
@@ -981,13 +999,25 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
     // 14. Bluetooth Controller & PipeWire BlueZ5 Audio Stack
     // -----------------------------------------------------------------------
     scenario_permutations += 72;
-    if Path::new("/sys/class/bluetooth/hci0").exists() {
+    let hci_name = fs::read_dir("/sys/class/bluetooth")
+        .ok()
+        .and_then(|rd| {
+            let mut names: Vec<String> = rd
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.starts_with("hci"))
+                .collect();
+            names.sort();
+            names.into_iter().next()
+        });
+    if let Some(hci) = hci_name {
+        let hci_path = format!("/sys/class/bluetooth/{hci}");
         let spa_bt = Path::new("/usr/lib/spa-0.2/bluez5").is_dir() || Path::new("/usr/lib64/spa-0.2/bluez5").is_dir();
         checks.push(HarmonyCheck {
             id: "bluetooth-stack-health".into(),
             domain: "Kablolu & Kablosuz Donanım".into(),
             title: if spa_bt {
-                "Bluetooth Denetleyici (hci0) ve PipeWire BlueZ5 Ses Yığını Hazır".into()
+                format!("Bluetooth Denetleyici ({hci}) ve PipeWire BlueZ5 Ses Yığını Hazır")
             } else {
                 "Bluetooth Ses Eklentisi (spa-0.2/bluez5) Eksik".into()
             },
@@ -1003,9 +1033,9 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
             },
             fix_id: None,
             fix_label: None,
-            inspected_paths: vec!["/sys/class/bluetooth/hci0".into(), "/usr/lib/spa-0.2/bluez5".into()],
+            inspected_paths: vec![hci_path, "/usr/lib/spa-0.2/bluez5".into()],
             current_vs_expected: if spa_bt {
-                "hci0 + spa-0.2/bluez5 mevcut".into()
+                format!("{hci} + spa-0.2/bluez5 mevcut")
             } else {
                 "spa-0.2/bluez5 eksik".into()
             },
@@ -1253,8 +1283,8 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
     // 22. NVMe / SSD Discard & Btrfs Mount Health
     // -----------------------------------------------------------------------
     scenario_permutations += 80;
-    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
-        if let Some(root_line) = mounts.lines().find(|l| l.split_whitespace().nth(1) == Some("/")) {
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts")
+        && let Some(root_line) = mounts.lines().find(|l| l.split_whitespace().nth(1) == Some("/")) {
             let fs_type = root_line.split_whitespace().nth(2).unwrap_or("");
             let opts = root_line.split_whitespace().nth(3).unwrap_or("");
             let ro = opts.split(',').any(|o| o == "ro");
@@ -1271,17 +1301,20 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                 } else {
                     HarmonyStatus::VerifiedOk
                 },
-                detail: format!(
-                    "Bağlama seçenekleri doğrulandı ({}); dosya sistemi yazma bütünlüğü tam.",
-                    if opts.contains("discard=async") { "rw, discard=async aktif" } else { opts }
-                ),
+                detail: if ro {
+                    format!("DİKKAT: Kök dosya sistemi salt-okunur ({opts}) modda! Güncelleme öncesi disk/btrfs durumunu kontrol edin.")
+                } else {
+                    format!(
+                        "Bağlama seçenekleri doğrulandı ({}); dosya sistemi yazma bütünlüğü tam.",
+                        if opts.contains("discard=async") { "rw, discard=async aktif" } else { opts }
+                    )
+                },
                 fix_id: None,
                 fix_label: None,
                 inspected_paths: vec!["/proc/mounts".into()],
                 current_vs_expected: format!("Tür: {fs_type} · Seçenekler: {opts}"),
             });
         }
-    }
 
     // -----------------------------------------------------------------------
     // 23 & 24. Dangling Autostart Binaries & Systemd Failed Units
@@ -1300,7 +1333,12 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
                         continue;
                     }
                     if let Some(exec_line) = txt.lines().find_map(|l| l.trim().strip_prefix("Exec=")) {
-                        let bin = exec_line.split_whitespace().next().unwrap_or("").trim_matches('"');
+                        let trimmed_exec = exec_line.trim();
+                        let bin = if let Some(rest) = trimmed_exec.strip_prefix('"') {
+                            rest.split('"').next().unwrap_or("")
+                        } else {
+                            trimmed_exec.split_whitespace().next().unwrap_or("")
+                        };
                         if !bin.is_empty() {
                             let exists = if bin.starts_with('/') {
                                 Path::new(bin).exists()
@@ -1342,24 +1380,32 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
 
     if let Some(systemctl) = find_in_path("systemctl") {
         scenario_permutations += 72;
-        if let Ok(out) = run_cmd_timeout(&systemctl, &["--failed", "--no-legend", "--plain"], None, Duration::from_millis(1200)) {
-            let failed: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter_map(|l| l.split_whitespace().next().map(str::to_string))
-                .collect();
-            if !failed.is_empty() {
-                checks.push(HarmonyCheck {
-                    id: "systemd-failed-units".into(),
-                    domain: "Ağ & Servisler".into(),
-                    title: format!("Başarısız Sistem Servisi Tespit Edildi ({})", failed.len()),
-                    status: HarmonyStatus::Advisory,
-                    detail: format!("Hata durumundaki birimler: {}", failed.join(", ")),
-                    fix_id: None,
-                    fix_label: None,
-                    inspected_paths: vec!["systemctl --failed".into()],
-                    current_vs_expected: format!("Hatalı birimler: {}", failed.join(", ")),
-                });
+        let mut failed: Vec<String> = Vec::new();
+        for args in [
+            &["--failed", "--no-legend", "--plain"][..],
+            &["--user", "--failed", "--no-legend", "--plain"][..],
+        ] {
+            if let Ok(out) = run_cmd_timeout(&systemctl, args, None, Duration::from_millis(1200)) {
+                let prefix = if args[0] == "--user" { "user:" } else { "" };
+                for l in String::from_utf8_lossy(&out.stdout).lines() {
+                    if let Some(unit) = l.split_whitespace().next() {
+                        failed.push(format!("{prefix}{unit}"));
+                    }
+                }
             }
+        }
+        if !failed.is_empty() {
+            checks.push(HarmonyCheck {
+                id: "systemd-failed-units".into(),
+                domain: "Ağ & Servisler".into(),
+                title: format!("Başarısız Sistem/Kullanıcı Servisi Tespit Edildi ({})", failed.len()),
+                status: HarmonyStatus::Advisory,
+                detail: format!("Hata durumundaki birimler: {}", failed.join(", ")),
+                fix_id: None,
+                fix_label: None,
+                inspected_paths: vec!["systemctl --failed".into(), "systemctl --user --failed".into()],
+                current_vs_expected: format!("Hatalı birimler: {}", failed.join(", ")),
+            });
         }
     }
 
@@ -1547,6 +1593,7 @@ pub fn apply_harmony_fix(fix_id: &str) -> io::Result<String> {
                     &src.display().to_string(),
                     &dst,
                 ])
+                .stdin(std::process::Stdio::null())
                 .status()?;
             if !status.success() {
                 return Err(io::Error::other("Polkit onayı iptal edildi veya kopyalama başarısız oldu"));
@@ -1567,6 +1614,7 @@ pub fn apply_harmony_fix(fix_id: &str) -> io::Result<String> {
                     "--filesystem=xdg-config/gtk-3.0:ro",
                     "--filesystem=xdg-config/gtk-4.0:ro",
                 ])
+                .stdin(std::process::Stdio::null())
                 .status()?;
             if !status.success() {
                 return Err(io::Error::other("Flatpak kullanıcı izni güncellenemedi"));

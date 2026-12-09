@@ -71,14 +71,14 @@ pub fn infer_asset_from_url(url: &str) -> Option<CustomAssetSpec> {
         SourceKind::DirectArchive
     };
 
-    let slug_raw = trimmed
-        .rsplit('/')
-        .next()?
-        .trim_end_matches(".git")
-        .trim_end_matches(".tar.xz")
-        .trim_end_matches(".tar.gz")
-        .trim_end_matches(".zip")
-        .trim_end_matches(".AppImage");
+    let last_seg = trimmed.rsplit('/').next()?;
+    let mut slug_raw = last_seg;
+    for ext in [".git", ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".zip", ".appimage"] {
+        if slug_raw.to_ascii_lowercase().ends_with(ext) {
+            slug_raw = &slug_raw[..slug_raw.len() - ext.len()];
+            break;
+        }
+    }
     if slug_raw.is_empty() {
         return None;
     }
@@ -144,7 +144,8 @@ pub fn validate_archive_entry(entry: &str) -> Result<PathBuf, String> {
         }
     }
     if clean.as_os_str().is_empty() {
-        return Err(format!("Empty normalized archive path: {entry}"));
+        // Root entry "." or "./" in tar archives is benign
+        return Ok(PathBuf::from("."));
     }
     Ok(clean)
 }
@@ -192,9 +193,9 @@ pub fn atomic_install_asset(staged_dir: &Path, target_dir: &Path, kind: AssetKin
         fs::create_dir_all(parent)?;
     }
 
-    let backup_dir = target_dir.with_extension("refit-previous");
+    let backup_dir = PathBuf::from(format!("{}.refit-previous", target_dir.display()));
     let _ = fs::remove_dir_all(&backup_dir);
-    let had_previous = target_dir.exists();
+    let had_previous = target_dir.symlink_metadata().is_ok();
     if had_previous {
         fs::rename(target_dir, &backup_dir)?;
     }

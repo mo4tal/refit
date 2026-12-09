@@ -138,6 +138,12 @@ pub struct RunManifest {
     pub finished_at_epoch: u64,
     pub status: String,
     pub updated_count: usize,
+    #[serde(default)]
+    pub failed_count: usize,
+    #[serde(default)]
+    pub skipped_count: usize,
+    #[serde(default)]
+    pub failed_providers: Vec<String>,
     pub reboot_required: bool,
     pub providers: Vec<String>,
     pub log_bytes: u64,

@@ -163,7 +163,7 @@
     </key>
 
     <key name="hardware-package-patterns" type="as">
-      <default>['linux', 'linux-cachyos', 'linux-zen', 'linux-lts', 'linux-hardened', 'linux-image-*', 'kernel-core', 'kernel-default', 'kernel-longterm', 'amd-ucode', 'intel-ucode', 'linux-firmware*', 'sof-firmware', 'nvidia*', 'mesa*', 'vulkan-*']</default>
+      <default>['linux', 'linux-cachyos*', 'linux-zen*', 'linux-lts*', 'linux-hardened*', 'linux-image-*', 'kernel-core', 'kernel-default', 'kernel-longterm', 'amd-ucode', 'intel-ucode', 'linux-firmware*', 'sof-firmware', 'nvidia*', 'mesa*', 'vulkan-*']</default>
       <summary>Package name patterns classified as hardware or kernel updates</summary>
     </key>
 

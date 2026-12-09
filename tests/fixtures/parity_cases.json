@@ -1,0 +1,112 @@
+{
+  "naming": [
+    {
+      "rawName": "arch-update",
+      "expectedDisplayName": "Arch Update",
+      "expectedSource": "dictionary"
+    },
+    {
+      "rawName": "yt-dlp",
+      "expectedDisplayName": "yt-dlp",
+      "expectedSource": "dictionary"
+    },
+    {
+      "rawName": "lib32-mesa",
+      "expectedDisplayName": "Mesa (32-bit)",
+      "expectedSource": "dictionary"
+    },
+    {
+      "rawName": "linux-cachyos-headers",
+      "expectedDisplayName": "Linux CachyOS (Headers)",
+      "expectedSource": "dictionary"
+    },
+    {
+      "rawName": "ttf-jetbrains-mono-nerd",
+      "expectedDisplayName": "JetBrains Mono Nerd (Font)",
+      "expectedSource": "dictionary"
+    },
+    {
+      "rawName": "org.gnome.Loupe",
+      "appStreamName": "Görsel Görüntüleyici",
+      "expectedDisplayName": "Görsel Görüntüleyici",
+      "expectedSource": "appstream"
+    },
+    {
+      "rawName": "obs-studio",
+      "desktopName": "OBS Studio",
+      "expectedDisplayName": "OBS Studio",
+      "expectedSource": "desktop"
+    },
+    {
+      "rawName": "johns-toolbox",
+      "summary": "John's Toolbox — fast utilities",
+      "expectedDisplayName": "John's Toolbox",
+      "expectedSource": "description_match"
+    },
+    {
+      "rawName": "johns-toolbox",
+      "summary": "Johns Toolbox manager for Linux",
+      "expectedDisplayName": "Johns Toolbox",
+      "expectedSource": "description_match"
+    },
+    {
+      "rawName": "python3.12",
+      "expectedDisplayName": "Python3.12",
+      "expectedSource": "fallback"
+    }
+  ],
+  "version_diff": [
+    {
+      "current": "1.24.3-1",
+      "next": "2.0.0-1",
+      "expectedBump": "major"
+    },
+    {
+      "current": "1.24.3-1",
+      "next": "1.25.0-1",
+      "expectedBump": "minor"
+    },
+    {
+      "current": "6.18.2-1",
+      "next": "6.18.4-1",
+      "expectedBump": "patch"
+    },
+    {
+      "current": "6.18.2-1",
+      "next": "6.18.2-2",
+      "expectedBump": "rebuild"
+    },
+    {
+      "current": "1.0.0-1",
+      "next": "1:1.0.0-1",
+      "expectedBump": "major"
+    },
+    {
+      "current": "1.0.0rc1",
+      "next": "1.0.0",
+      "expectedBump": "patch"
+    }
+  ],
+  "urgency": [
+    {
+      "provider": "fwupd",
+      "rawName": "UEFI Firmware",
+      "expected": "critical_hardware"
+    },
+    {
+      "provider": "pacman",
+      "rawName": "linux-cachyos",
+      "expected": "critical_kernel"
+    },
+    {
+      "provider": "pacman",
+      "rawName": "nvidia-open-dkms",
+      "expected": "critical_hardware"
+    },
+    {
+      "provider": "pacman",
+      "rawName": "firefox",
+      "expected": "standard"
+    }
+  ]
+}

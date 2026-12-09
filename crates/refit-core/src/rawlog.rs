@@ -47,21 +47,32 @@ fn open_private(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl RawLogRun {
     pub fn create(runs_root: &Path, run_id: &str) -> io::Result<Self> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(runs_root)?;
-        let dir = runs_root.join(run_id);
+        let mut effective_id = run_id.to_string();
+        let mut dir = runs_root.join(&effective_id);
+        if dir.exists() {
+            let seq = RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            effective_id = format!("{run_id}-{seq}");
+            dir = runs_root.join(&effective_id);
+        }
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
 
-        let raw_file = open_private(&dir.join("raw.log"))?;
-        let events_file = open_private(&dir.join("events.jsonl"))?;
+        let raw_path = dir.join("raw.log");
+        let events_path = dir.join("events.jsonl");
+        let raw_file = open_private(&raw_path)?;
+        let events_file = open_private(&events_path)?;
+        let bytes_written = raw_file.metadata().map(|m| m.len()).unwrap_or(0);
 
         Ok(Self {
-            run_id: run_id.to_string(),
+            run_id: effective_id,
             dir,
             raw_file,
             events_file,
-            bytes_written: 0,
+            bytes_written,
             truncated: false,
             started_at: now_epoch(),
         })
@@ -117,6 +128,9 @@ impl RawLogRun {
             finished_at_epoch: now_epoch(),
             status: status.to_string(),
             updated_count,
+            failed_count: 0,
+            skipped_count: 0,
+            failed_providers: Vec::new(),
             reboot_required,
             providers,
             log_bytes: self.bytes_written,
@@ -152,63 +166,173 @@ pub fn read_log_slice(run_dir: &Path, byte_start: u64, byte_end: u64) -> io::Res
     }
     let mut f = File::open(run_dir.join("raw.log"))?;
     f.seek(SeekFrom::Start(byte_start))?;
-    let len = (byte_end - byte_start).min(4 * 1024 * 1024) as usize;
-    let mut buf = vec![0u8; len];
-    let n = f.read(&mut buf)?;
-    buf.truncate(n);
+    let len = (byte_end - byte_start).min(4 * 1024 * 1024);
+    let mut buf = Vec::with_capacity(len as usize);
+    f.take(len).read_to_end(&mut buf)?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_tail_lines(path: &Path, max_bytes: u64, max_lines: usize) -> String {
+    let Ok(mut f) = File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        return String::new();
+    }
+    let start = len.saturating_sub(max_bytes);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && !lines.is_empty() {
+        // Drop potentially partial first line when seeking mid-file
+        lines.remove(0);
+    }
+    let keep_from = lines.len().saturating_sub(max_lines);
+    lines[keep_from..].join("\n")
+}
+
+fn redact_sensitive(input: &str) -> String {
+    let mut out = input.to_string();
+    if let Some(home) = std::env::var_os("HOME").map(|h| h.to_string_lossy().to_string())
+        && !home.is_empty() && home != "/" {
+            out = out.replace(&home, "/home/<user>");
+        }
+    if let Ok(user) = std::env::var("USER")
+        && user.len() >= 3 {
+            out = out.replace(&format!("/{user}/"), "/<user>/");
+        }
+    if let Ok(host) = fs::read_to_string("/etc/hostname") {
+        let h = host.trim();
+        if h.len() >= 2 {
+            out = out.replace(h, "<host>");
+        }
+    }
+    // Mask Bearer tokens and GitHub PATs / query tokens line-by-line with an advancing cursor (never loops!)
+    let mut cleaned = String::with_capacity(out.len());
+    for line in out.split_inclusive('\n') {
+        let mut s = line.to_string();
+        for prefix in ["bearer ", "ghp_", "gho_", "github_pat_", "token=", "access_token="] {
+            let mut offset = 0usize;
+            while offset < s.len() {
+                let lower_tail = s[offset..].to_ascii_lowercase();
+                let Some(rel_pos) = lower_tail.find(prefix) else {
+                    break;
+                };
+                let start = offset + rel_pos + prefix.len();
+                let end = s[start..]
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ')' | ']' | ','))
+                    .map(|e| start + e)
+                    .unwrap_or(s.len());
+                if end > start {
+                    s.replace_range(start..end, "<redacted>");
+                    offset = start + "<redacted>".len();
+                } else {
+                    offset = start;
+                }
+            }
+        }
+        cleaned.push_str(&s);
+    }
+    // Mask MAC addresses (xx:xx:xx:xx:xx:xx)
+    let bytes = cleaned.as_bytes();
+    if bytes.len() >= 17 {
+        let mut mac_out = String::with_capacity(cleaned.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if i + 17 <= bytes.len()
+                && bytes[i + 2] == b':'
+                && bytes[i + 5] == b':'
+                && bytes[i + 8] == b':'
+                && bytes[i + 11] == b':'
+                && bytes[i + 14] == b':'
+                && [0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16]
+                    .iter()
+                    .all(|&k| bytes[i + k].is_ascii_hexdigit())
+            {
+                mac_out.push_str("<mac>");
+                i += 17;
+            } else if let Some(ch) = cleaned[i..].chars().next() {
+                mac_out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        return mac_out;
+    }
+    cleaned
 }
 
 /// Exports a clean, optionally privacy-redacted Markdown bug report from a completed run.
 pub fn export_bug_report(run_dir: &Path, redact: bool) -> io::Result<String> {
     let manifest_text = fs::read_to_string(run_dir.join("manifest.json")).unwrap_or_default();
-    let raw = fs::read_to_string(run_dir.join("raw.log")).unwrap_or_default();
-    let tail: String = raw.lines().rev().take(120).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    let tail = read_tail_lines(&run_dir.join("raw.log"), 64 * 1024, 120);
 
-    let mut report = format!("## Refit Update Report\n\n```json\n{manifest_text}\n```\n\n### Raw Log (tail)\n\n```text\n{tail}\n```\n");
+    let report = format!("## Refit Update Report\n\n```json\n{manifest_text}\n```\n\n### Raw Log (tail)\n\n```text\n{tail}\n```\n");
     if redact {
-        if let Ok(user) = std::env::var("USER") {
-            if !user.is_empty() {
-                report = report.replace(&user, "<user>");
-            }
-        }
-        if let Ok(host) = fs::read_to_string("/etc/hostname") {
-            let h = host.trim();
-            if !h.is_empty() {
-                report = report.replace(h, "<host>");
-            }
-        }
+        Ok(redact_sensitive(&report))
+    } else {
+        Ok(report)
     }
-    Ok(report)
 }
 
-/// Rotates old successful runs beyond `MAX_KEPT_SUCCESS_RUNS`; preserves failed runs for debugging.
+/// Rotates old run directories beyond `MAX_KEPT_SUCCESS_RUNS` across all statuses so disk usage stays bounded.
 pub fn prune_old_runs(runs_root: &Path) -> io::Result<usize> {
     let Ok(entries) = fs::read_dir(runs_root) else {
         return Ok(0);
     };
-    let mut ok_runs: Vec<(u64, PathBuf)> = Vec::new();
+    let mut runs: Vec<(u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
         if !p.is_dir() {
             continue;
         }
-        let Ok(txt) = fs::read_to_string(p.join("manifest.json")) else {
-            continue;
-        };
-        let Ok(m) = serde_json::from_str::<RunManifest>(&txt) else {
-            continue;
-        };
-        if m.status == "success" {
-            ok_runs.push((m.finished_at_epoch, p));
-        }
+        let ts = fs::read_to_string(p.join("manifest.json"))
+            .ok()
+            .and_then(|txt| serde_json::from_str::<RunManifest>(&txt).ok())
+            .map(|m| m.finished_at_epoch)
+            .or_else(|| {
+                p.metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+            })
+            .unwrap_or(0);
+        runs.push((ts, p));
     }
-    ok_runs.sort_by(|a, b| b.0.cmp(&a.0));
+    runs.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut removed = 0;
-    for (_, dir) in ok_runs.into_iter().skip(MAX_KEPT_SUCCESS_RUNS) {
+    for (_, dir) in runs.into_iter().skip(MAX_KEPT_SUCCESS_RUNS) {
         if fs::remove_dir_all(dir).is_ok() {
             removed += 1;
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_sensitive_terminates_and_masks_tokens_case_insensitively() {
+        let input = "Authorization: Bearer secret123\nurl=https://x?token=abc&foo=1\nghp_myPat999\naccess_token=zzz";
+        let out = redact_sensitive(input);
+        assert!(!out.contains("secret123"));
+        assert!(!out.contains("abc"));
+        assert!(!out.contains("myPat999"));
+        assert!(!out.contains("zzz"));
+        assert!(out.contains("Bearer <redacted>"));
+        assert!(out.contains("token=<redacted>&foo=1"));
+        assert!(out.contains("ghp_<redacted>"));
+        assert!(out.contains("access_token=<redacted>"));
+    }
 }

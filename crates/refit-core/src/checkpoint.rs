@@ -2,14 +2,13 @@
 // Universal Pre-Update Checkpoint & Rollback Engine across Linux distributions and user ecosystems.
 
 use crate::model::UpdateItem;
-use crate::preflight::find_in_path;
+use crate::preflight::{find_in_path, run_cmd_timeout};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageStateRecord {
@@ -20,6 +19,12 @@ pub struct PackageStateRecord {
     pub target_version: String,
     /// Flatpak OSTree commit hash before update (enables exact `flatpak update --commit=...`)
     pub previous_commit: Option<String>,
+    /// Flatpak installation scope (`"system"` or `"user"`)
+    #[serde(default)]
+    pub flatpak_scope: Option<String>,
+    /// Exact Flatpak short ref (`app_id/arch/branch`)
+    #[serde(default)]
+    pub flatpak_ref: Option<String>,
     /// Cached package archive path (e.g. `/var/cache/pacman/pkg/...`) when available locally
     pub cached_archive: Option<String>,
 }
@@ -42,31 +47,31 @@ pub struct UpdateCheckpoint {
 }
 
 pub fn default_checkpoints_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("refit").join("checkpoints")
+    crate::paths::default_checkpoints_dir()
 }
 
-fn detect_distro_id() -> String {
-    let Ok(txt) = fs::read_to_string("/etc/os-release") else {
-        return "linux".into();
-    };
-    for line in txt.lines() {
-        if let Some(val) = line.strip_prefix("ID=") {
-            return val.trim_matches('"').to_lowercase();
+fn parse_flatpak_item_id(id: &str, raw_name: &str) -> (String, String) {
+    if let Some(rest) = id.strip_prefix("flatpak:system:") {
+        if !rest.is_empty() {
+            return ("system".into(), rest.to_string());
         }
-    }
-    "linux".into()
+    } else if let Some(rest) = id.strip_prefix("flatpak:user:")
+        && !rest.is_empty() {
+            return ("user".into(), rest.to_string());
+        }
+    ("system".into(), raw_name.to_string())
 }
 
-fn query_flatpak_commit(app_id: &str) -> Option<String> {
-    let out = Command::new("flatpak")
-        .args(["info", "--show-commit", app_id])
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
+fn query_flatpak_commit(scope: &str, short_ref: &str) -> Option<String> {
+    let fp = find_in_path("flatpak")?;
+    let scope_flag = if scope == "user" { "--user" } else { "--system" };
+    let out = run_cmd_timeout(
+        &fp,
+        &["info", scope_flag, "--show-commit", short_ref],
+        None,
+        Duration::from_secs(4),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -89,20 +94,16 @@ fn find_pacman_cached_archive(pkg_name: &str, prev_version: &str) -> Option<Stri
 }
 
 fn detect_current_system_snapshot() -> Option<SystemSnapshotRef> {
-    // 1. NixOS current system generation symlink
-    if let Ok(link) = fs::read_link("/nix/var/nix/profiles/system") {
-        return Some(SystemSnapshotRef {
-            kind: "nixos-generation".into(),
-            identifier: link.display().to_string(),
-            description: "NixOS sistem profili nesli".into(),
-        });
-    }
-
-    // 2. Snapper last snapshot number (read-only if accessible without root, otherwise marker)
-    if find_in_path("snapper").is_some() {
-        if let Ok(out) = Command::new("snapper").args(["--csvout", "list"]).env("LC_ALL", "C").output() {
-            if out.status.success() {
-                if let Some(last) = String::from_utf8_lossy(&out.stdout).lines().last() {
+    // 1. Snapper last snapshot number (bounded timeout, non-blocking)
+    if let Some(snapper) = find_in_path("snapper")
+        && let Ok(out) = crate::preflight::run_cmd_timeout(
+            &snapper,
+            &["--csvout", "list"],
+            None,
+            std::time::Duration::from_secs(3),
+        )
+            && out.status.success()
+                && let Some(last) = String::from_utf8_lossy(&out.stdout).lines().last() {
                     let num = last.split(',').nth(2).unwrap_or("").trim();
                     if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
                         return Some(SystemSnapshotRef {
@@ -112,29 +113,27 @@ fn detect_current_system_snapshot() -> Option<SystemSnapshotRef> {
                         });
                     }
                 }
-            }
-        }
-    }
 
-    // 3. DNF5 / DNF last transaction ID
-    for dnf in ["dnf5", "dnf"] {
-        if find_in_path(dnf).is_some() {
-            if let Ok(out) = Command::new(dnf).args(["history", "list"]).env("LC_ALL", "C").output() {
-                if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().nth(2) {
-                    if let Some(id) = line.split_whitespace().next() {
-                        if id.chars().all(|c| c.is_ascii_digit()) {
-                            return Some(SystemSnapshotRef {
-                                kind: "dnf-history".into(),
-                                identifier: id.to_string(),
-                                description: format!("{dnf} işlem kimliği #{id}"),
-                            });
-                        }
+    // 2. Timeshift last snapshot tag
+    if let Some(ts) = find_in_path("timeshift")
+        && let Ok(out) = crate::preflight::run_cmd_timeout(
+            &ts,
+            &["--list"],
+            None,
+            std::time::Duration::from_secs(3),
+        )
+            && out.status.success() {
+                for line in String::from_utf8_lossy(&out.stdout).lines().rev() {
+                    let cols: Vec<&str> = line.split_whitespace().collect();
+                    if cols.len() >= 3 && cols[0].chars().all(|c| c.is_ascii_digit()) {
+                        return Some(SystemSnapshotRef {
+                            kind: "timeshift".into(),
+                            identifier: cols[2].to_string(),
+                            description: format!("Timeshift {}", cols[2]),
+                        });
                     }
                 }
             }
-            break;
-        }
-    }
 
     None
 }
@@ -150,10 +149,12 @@ pub fn create_checkpoint(checkpoints_root: &Path, checkpoint_id: &str, mode: &st
 
     let mut packages = Vec::with_capacity(items.len());
     for item in items.iter().filter(|i| !i.held) {
-        let previous_commit = if item.provider == "flatpak" {
-            query_flatpak_commit(&item.raw_name)
+        let (flatpak_scope, flatpak_ref, previous_commit) = if item.provider == "flatpak" {
+            let (sc, rf) = parse_flatpak_item_id(&item.id, &item.raw_name);
+            let cm = query_flatpak_commit(&sc, &rf);
+            (Some(sc), Some(rf), cm)
         } else {
-            None
+            (None, None, None)
         };
         let cached_archive = if item.provider == "pacman" {
             find_pacman_cached_archive(&item.raw_name, &item.current_version)
@@ -181,6 +182,8 @@ pub fn create_checkpoint(checkpoints_root: &Path, checkpoint_id: &str, mode: &st
             previous_version: item.current_version.clone(),
             target_version: item.new_version.clone(),
             previous_commit,
+            flatpak_scope,
+            flatpak_ref,
             cached_archive,
         });
     }
@@ -189,7 +192,7 @@ pub fn create_checkpoint(checkpoints_root: &Path, checkpoint_id: &str, mode: &st
         checkpoint_id: checkpoint_id.to_string(),
         created_at_epoch,
         mode: mode.to_string(),
-        distro_id: detect_distro_id(),
+        distro_id: crate::util::detect_distro_id(),
         system_snapshot: detect_current_system_snapshot(),
         packages,
     };
@@ -204,7 +207,27 @@ pub fn create_checkpoint(checkpoints_root: &Path, checkpoint_id: &str, mode: &st
     let json = serde_json::to_string_pretty(&cp).map_err(io::Error::other)?;
     f.write_all(json.as_bytes())?;
     f.flush()?;
+    let _ = prune_old_checkpoints(checkpoints_root, 20);
     Ok(cp)
+}
+
+pub fn prune_old_checkpoints(checkpoints_root: &Path, keep: usize) -> io::Result<usize> {
+    let mut all = list_checkpoints(checkpoints_root, 500);
+    if all.len() <= keep {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for cp in all.drain(keep..) {
+        let json_p = checkpoints_root.join(format!("{}.json", cp.checkpoint_id));
+        if fs::remove_file(&json_p).is_ok() {
+            removed += 1;
+        }
+        let themes_dir = checkpoints_root.join(format!("themes-{}", cp.checkpoint_id));
+        if themes_dir.is_dir() {
+            let _ = fs::remove_dir_all(&themes_dir);
+        }
+    }
+    Ok(removed)
 }
 
 pub fn list_checkpoints(checkpoints_root: &Path, limit: usize) -> Vec<UpdateCheckpoint> {
@@ -217,13 +240,12 @@ pub fn list_checkpoints(checkpoints_root: &Path, limit: usize) -> Vec<UpdateChec
         if p.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(txt) = fs::read_to_string(&p) {
-            if let Ok(cp) = serde_json::from_str::<UpdateCheckpoint>(&txt) {
+        if let Ok(txt) = fs::read_to_string(&p)
+            && let Ok(cp) = serde_json::from_str::<UpdateCheckpoint>(&txt) {
                 out.push(cp);
             }
-        }
     }
-    out.sort_by(|a, b| b.created_at_epoch.cmp(&a.created_at_epoch));
+    out.sort_by_key(|a| std::cmp::Reverse(a.created_at_epoch));
     out.truncate(limit);
     out
 }
@@ -232,20 +254,21 @@ pub fn list_checkpoints(checkpoints_root: &Path, limit: usize) -> Vec<UpdateChec
 pub fn build_rollback_plan(cp: &UpdateCheckpoint, priv_cmd: &str) -> Vec<(String, Vec<String>)> {
     let mut plan: Vec<(String, Vec<String>)> = Vec::new();
 
-    // 1. System-level rollback
+    // 1. System-level rollback (Btrfs Snapper / Timeshift)
     if let Some(ref snap) = cp.system_snapshot {
         match snap.kind.as_str() {
-            "nixos-generation" => {
+            "snapper" => {
+                let snapper = crate::preflight::resolve_sys_bin("snapper", "/usr/bin/snapper");
                 plan.push((
-                    "NixOS önceki nesle geri dönüş".into(),
-                    vec![priv_cmd.into(), "/run/current-system/sw/bin/nixos-rebuild".into(), "switch".into(), "--rollback".into()],
+                    format!("Btrfs Snapper anlık görüntüsü #{} geri yükle", snap.identifier),
+                    vec![priv_cmd.into(), snapper, "rollback".into(), snap.identifier.clone()],
                 ));
             }
-            "dnf-history" => {
-                let dnf_bin = if Path::new("/usr/bin/dnf5").is_file() { "/usr/bin/dnf5" } else { "/usr/bin/dnf" };
+            "timeshift" => {
+                let ts = crate::preflight::resolve_sys_bin("timeshift", "/usr/bin/timeshift");
                 plan.push((
-                    format!("DNF işlem geçmişi #{} geri dönüşü", snap.identifier),
-                    vec![priv_cmd.into(), dnf_bin.into(), "history".into(), "rollback".into(), snap.identifier.clone(), "-y".into()],
+                    format!("Timeshift anlık görüntüsü ({}) geri yükle", snap.identifier),
+                    vec![priv_cmd.into(), ts, "--restore".into(), "--snapshot".into(), snap.identifier.clone(), "--yes".into()],
                 ));
             }
             _ => {}
@@ -261,7 +284,8 @@ pub fn build_rollback_plan(cp: &UpdateCheckpoint, priv_cmd: &str) -> Vec<(String
         .filter(|path| Path::new(path).is_file())
         .collect();
     if !pacman_archives.is_empty() {
-        let mut argv = vec![priv_cmd.into(), "/usr/bin/pacman".into(), "-U".into(), "--noconfirm".into()];
+        let pac_bin = crate::preflight::resolve_sys_bin("pacman", "/usr/bin/pacman");
+        let mut argv = vec![priv_cmd.into(), pac_bin, "-U".into(), "--noconfirm".into()];
         argv.extend(pacman_archives.clone());
         plan.push((
             format!("Pacman önbelleğinden {} paketi önceki sürüme döndür", pacman_archives.len()),
@@ -272,9 +296,20 @@ pub fn build_rollback_plan(cp: &UpdateCheckpoint, priv_cmd: &str) -> Vec<(String
     // 2. Flatpak commit rollback
     for pkg in cp.packages.iter().filter(|p| p.provider == "flatpak") {
         if let Some(ref commit) = pkg.previous_commit {
+            let scope_flag = if pkg.flatpak_scope.as_deref() == Some("user") {
+                "--user"
+            } else {
+                "--system"
+            };
+            let target_ref = pkg.flatpak_ref.as_deref().unwrap_or(&pkg.raw_name);
+            let fp_bin = crate::preflight::resolve_sys_bin("flatpak", "/usr/bin/flatpak");
+            let mut argv = vec![fp_bin, "update".into(), scope_flag.into(), "-y".into(), format!("--commit={commit}"), target_ref.into()];
+            if scope_flag == "--system" {
+                argv.insert(0, priv_cmd.into());
+            }
             plan.push((
                 format!("Flatpak {} -> önceki commit ({})", pkg.display_name, &commit[..commit.len().min(8)]),
-                vec![priv_cmd.into(), "/usr/bin/flatpak".into(), "update".into(), "-y".into(), format!("--commit={commit}"), pkg.raw_name.clone()],
+                argv,
             ));
         }
     }
@@ -318,25 +353,25 @@ pub fn build_rollback_plan(cp: &UpdateCheckpoint, priv_cmd: &str) -> Vec<(String
                 }
             }
             "desktop-themes" => {
-                if let Some(ref spec) = pkg.cached_archive {
-                    if let Some((archive_p, target_dir)) = spec.split_once('|') {
-                        if Path::new(archive_p).is_file() {
-                            if let Some(parent) = Path::new(target_dir).parent() {
+                if let Some(ref spec) = pkg.cached_archive
+                    && let Some((archive_p, target_dir)) = spec.split_once('|')
+                        && Path::new(archive_p).is_file()
+                            && let Some(parent) = Path::new(target_dir).parent() {
+                                let tar_bin = crate::preflight::resolve_sys_bin("tar", "/usr/bin/tar");
+                                let sh_bin = crate::preflight::resolve_sys_bin("sh", "/bin/sh");
+                                let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+                                let script = format!(
+                                    "rm -rf {} && {} --zstd -xf {} -C {}",
+                                    q(target_dir),
+                                    q(&tar_bin),
+                                    q(archive_p),
+                                    q(&parent.display().to_string()),
+                                );
                                 plan.push((
-                                    format!("İkon/İmleç/Tema yedeğini geri yükle: {}", pkg.display_name),
-                                    vec![
-                                        "/usr/bin/tar".into(),
-                                        "--zstd".into(),
-                                        "-xf".into(),
-                                        archive_p.to_string(),
-                                        "-C".into(),
-                                        parent.display().to_string(),
-                                    ],
+                                    format!("İkon/İmleç/Tema yedeğini temiz geri yükle: {}", pkg.display_name),
+                                    vec![sh_bin, "-c".into(), script],
                                 ));
                             }
-                        }
-                    }
-                }
             }
             _ => {}
         }
@@ -392,6 +427,28 @@ mod tests {
         if crate::executor::find_user_tool("npm").is_some() {
             assert!(plan.iter().any(|(_, argv)| argv.iter().any(|a| a == "typescript@5.7.0")));
         }
+
+        let fp_cp = UpdateCheckpoint {
+            checkpoint_id: "cp-fp".into(),
+            created_at_epoch: 1,
+            mode: "gui".into(),
+            distro_id: "cachyos".into(),
+            system_snapshot: None,
+            packages: vec![PackageStateRecord {
+                provider: "flatpak".into(),
+                raw_name: "org.gnome.Platform".into(),
+                display_name: "GNOME Platform".into(),
+                previous_version: "50".into(),
+                target_version: "50".into(),
+                previous_commit: Some("deadbeef1234".into()),
+                flatpak_scope: Some("user".into()),
+                flatpak_ref: Some("org.gnome.Platform/x86_64/50".into()),
+                cached_archive: None,
+            }],
+        };
+        let fp_plan = build_rollback_plan(&fp_cp, "/usr/bin/pkexec");
+        assert!(fp_plan[0].1.contains(&"--user".to_string()));
+        assert!(fp_plan[0].1.contains(&"org.gnome.Platform/x86_64/50".to_string()));
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -1031,7 +1031,6 @@ name = "refit-daemon"
 version = "0.3.0"
 dependencies = [
  "refit-core",
- "serde",
  "serde_json",
  "tokio",
  "zbus",
@@ -1044,16 +1043,6 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "refit-core",
- "serde_json",
-]
-
-[[package]]
-name = "refit-helper"
-version = "0.3.0"
-dependencies = [
- "libc",
- "refit-core",
- "serde_json",
 ]
 
 [[package]]

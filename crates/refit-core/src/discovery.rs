@@ -17,10 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,18 +82,6 @@ pub struct UpstreamAdvisory {
 }
 
 #[derive(Debug, Clone)]
-pub struct AppImageUpdateSpec {
-    pub app_id: String,
-    pub name: String,
-    pub current_path: PathBuf,
-    pub current_version: String,
-    pub new_version: String,
-    pub download_url: String,
-    pub sha256_url: Option<String>,
-    pub desktop_files: Vec<PathBuf>,
-}
-
-#[derive(Debug, Clone)]
 struct DesktopEntryInfo {
     path: PathBuf,
     name: String,
@@ -104,23 +91,20 @@ struct DesktopEntryInfo {
 }
 
 fn known_upstream_repo(id_or_name: &str) -> Option<&'static str> {
-    let low = id_or_name.to_lowercase();
-    if low.contains("heroic") {
-        Some("https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher")
-    } else if low == "gh" {
-        Some("https://github.com/cli/cli")
-    } else if low == "spoofdpi" {
-        Some("https://github.com/xvzc/SpoofDPI")
-    } else if low.contains("helium-browser") {
-        Some("https://github.com/imputnet/helium-linux")
-    } else if low.contains("codex") {
-        Some("https://github.com/openai/codex")
-    } else if low.contains("vesktop") {
-        Some("https://github.com/Vencord/Vesktop")
-    } else if low.contains("prismlauncher") {
-        Some("https://github.com/PrismLauncher/PrismLauncher")
-    } else {
-        None
+    let low = id_or_name.trim().to_ascii_lowercase();
+    let base = low
+        .strip_suffix("-bin")
+        .or_else(|| low.strip_suffix("-git"))
+        .unwrap_or(&low);
+    match base {
+        "heroic" | "heroic-games-launcher" => Some("https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher"),
+        "gh" => Some("https://github.com/cli/cli"),
+        "spoofdpi" => Some("https://github.com/xvzc/SpoofDPI"),
+        "helium-browser" | "helium" => Some("https://github.com/imputnet/helium-linux"),
+        "codex" => Some("https://github.com/openai/codex"),
+        "vesktop" => Some("https://github.com/Vencord/Vesktop"),
+        "prismlauncher" => Some("https://github.com/PrismLauncher/PrismLauncher"),
+        _ => None,
     }
 }
 
@@ -132,26 +116,44 @@ pub fn parse_version_from_filename(filename: &str) -> Option<String> {
         .trim_end_matches(".appimage");
     let parts: Vec<&str> = stem.split(['-', '_']).collect();
     for (idx, part) in parts.iter().enumerate() {
-        let p = part.trim_start_matches('v');
-        if p.chars().next().is_some_and(|c| c.is_ascii_digit()) && p.contains('.') {
-            // Include prerelease suffix like `-rc.2`, `-beta.1`, `-alpha.3` if immediately following
+        let p = part.trim_start_matches(['v', 'V']);
+        let p_clean = p.split(".glibc").next().unwrap_or(p);
+        if p_clean.chars().next().is_some_and(|c| c.is_ascii_digit()) && p_clean.contains('.') {
             if let Some(next) = parts.get(idx + 1) {
                 let nl = next.to_ascii_lowercase();
                 if nl.starts_with("rc") || nl.starts_with("beta") || nl.starts_with("alpha") {
-                    return Some(format!("{p}-{next}"));
+                    return Some(format!("{p_clean}-{next}"));
                 }
             }
-            return Some(p.to_string());
+            return Some(p_clean.to_string());
         }
     }
     None
 }
 
 /// Pure-Rust scan for embedded AppImage update metadata (`gh-releases-zsync|...` or `zsync|...`)
-/// inside the binary without needing `appimagetool`.
+/// inside the binary without reading the entire AppImage into RAM.
 pub fn extract_appimage_update_info(path: &Path) -> Option<String> {
-    let data = fs::read(path).ok()?;
-    extract_appimage_update_info_from_bytes(&data)
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    // `.upd_info` resides in ELF sections; check the first 512 KiB and (if larger) the last 512 KiB
+    let chunk_sz = 512 * 1024usize;
+    let mut buf = vec![0u8; (len as usize).min(chunk_sz)];
+    if f.read_exact(&mut buf).is_ok()
+        && let Some(found) = extract_appimage_update_info_from_bytes(&buf) {
+            return Some(found);
+        }
+    if len > chunk_sz as u64 {
+        let start = len.saturating_sub(chunk_sz as u64);
+        if f.seek(SeekFrom::Start(start)).is_ok() {
+            let mut tail = Vec::new();
+            if f.read_to_end(&mut tail).is_ok() {
+                return extract_appimage_update_info_from_bytes(&tail);
+            }
+        }
+    }
+    None
 }
 
 pub fn extract_appimage_update_info_from_bytes(data: &[u8]) -> Option<String> {
@@ -287,14 +289,16 @@ fn scan_desktop_entries() -> Vec<DesktopEntryInfo> {
     out
 }
 
-fn bulk_pacman_foreign_and_urls() -> (HashSet<String>, HashMap<String, (String, Option<String>)>) {
+type PacmanInstalledUrls = HashMap<String, (String, Option<String>)>;
+
+fn bulk_pacman_foreign_and_urls() -> (HashSet<String>, PacmanInstalledUrls) {
     let mut foreign = HashSet::new();
     let mut installed = HashMap::new();
     let Some(pac) = find_in_path("pacman") else {
         return (foreign, installed);
     };
-    if let Ok(out) = run_cmd_timeout(&pac, &["-Qmq"], None, Duration::from_secs(4)) {
-        if out.status.success() {
+    if let Ok(out) = run_cmd_timeout(&pac, &["-Qmq"], None, Duration::from_secs(4))
+        && out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
                 let t = line.trim();
                 if !t.is_empty() {
@@ -302,9 +306,8 @@ fn bulk_pacman_foreign_and_urls() -> (HashSet<String>, HashMap<String, (String, 
                 }
             }
         }
-    }
-    if let Ok(out) = run_cmd_timeout(&pac, &["-Qi"], None, Duration::from_secs(6)) {
-        if out.status.success() {
+    if let Ok(out) = run_cmd_timeout(&pac, &["-Qi"], None, Duration::from_secs(6))
+        && out.status.success() {
             let mut cur_name = String::new();
             let mut cur_ver = String::new();
             let mut cur_url: Option<String> = None;
@@ -339,7 +342,6 @@ fn bulk_pacman_foreign_and_urls() -> (HashSet<String>, HashMap<String, (String, 
             }
             flush(&mut cur_name, &mut cur_ver, &mut cur_url, &mut installed);
         }
-    }
     (foreign, installed)
 }
 
@@ -418,22 +420,41 @@ pub fn find_newer_sibling_appimage(broken_path: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-/// Atomically rewrites `Exec=` in a `.desktop` file when the old AppImage path changed.
+/// Atomically rewrites `Exec=` / `TryExec=` lines in a `.desktop` file when the old AppImage path changed.
 pub fn repair_desktop_exec_path(desktop_path: &Path, old_exec: &str, new_exec: &Path) -> io::Result<()> {
     let txt = fs::read_to_string(desktop_path)?;
     let new_str = new_exec.display().to_string();
-    let updated = txt.replace(old_exec, &new_str);
-    if updated == txt {
+    let mut changed = false;
+    let mut lines_out = Vec::new();
+    for line in txt.lines() {
+        if let Some(rest) = line.strip_prefix("Exec=") {
+            if rest.contains(old_exec) {
+                lines_out.push(format!("Exec={}", rest.replacen(old_exec, &new_str, 1)));
+                changed = true;
+                continue;
+            }
+        } else if let Some(rest) = line.strip_prefix("TryExec=")
+            && rest.contains(old_exec) {
+                lines_out.push(format!("TryExec={}", rest.replacen(old_exec, &new_str, 1)));
+                changed = true;
+                continue;
+            }
+        lines_out.push(line.to_string());
+    }
+    if !changed {
         return Ok(());
+    }
+    let mut updated = lines_out.join("\n");
+    if txt.ends_with('\n') {
+        updated.push('\n');
     }
     let tmp = desktop_path.with_extension("desktop.refit-tmp");
     fs::write(&tmp, updated)?;
     fs::rename(&tmp, desktop_path)?;
-    if let Some(parent) = desktop_path.parent() {
-        if let Some(udd) = find_in_path("update-desktop-database") {
+    if let Some(parent) = desktop_path.parent()
+        && let Some(udd) = find_in_path("update-desktop-database") {
             let _ = Command::new(udd).arg(parent).stdin(Stdio::null()).status();
         }
-    }
     Ok(())
 }
 
@@ -453,10 +474,20 @@ fn extract_tag_body<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
 }
 
 fn extract_version_token(raw: &str) -> Option<String> {
+    // Handle prefixed tags like `rust-v0.118.0`, `release-1.2.3`, `cli-v2.0.0` by checking sub-tokens too
+    let mut best: Option<String> = None;
     for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ',')) {
-        let clean = tok.trim_start_matches('v').trim_end_matches('.');
-        if clean.chars().next().is_some_and(|c| c.is_ascii_digit()) && clean.contains('.') {
-            return Some(clean.to_string());
+        for sub in std::iter::once(tok).chain(tok.split(['-', '_'])) {
+            let clean = sub.trim_start_matches(['v', 'V']).trim_end_matches('.');
+            if clean.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && clean.contains('.')
+                && clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+            {
+                best = Some(clean.to_string());
+            }
+        }
+        if best.is_some() {
+            return best;
         }
     }
     None
@@ -464,12 +495,11 @@ fn extract_version_token(raw: &str) -> Option<String> {
 
 pub fn looks_like_prerelease(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
-    low.contains("beta")
-        || low.contains("alpha")
+    low.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| matches!(tok, "beta" | "alpha" | "rc" | "nightly" | "canary" | "dev" | "pre" | "preview"))
         || low.contains("-rc")
-        || low.contains(" rc")
-        || low.contains("preview")
-        || low.contains("nightly")
+        || low.contains(".rc")
+        || low.contains("_rc")
 }
 
 /// Parses GitHub/GitLab/Codeberg `releases.atom` feed with zero GitHub API rate-limit cost!
@@ -488,7 +518,11 @@ pub fn parse_github_releases_atom(xml: &str) -> Vec<ParsedAtomRelease> {
         if ver.is_empty() {
             continue;
         }
-        let is_pre = looks_like_prerelease(raw_tag) || looks_like_prerelease(&title);
+        let is_pre = if !raw_tag.is_empty() {
+            looks_like_prerelease(raw_tag)
+        } else {
+            looks_like_prerelease(&title)
+        };
         out.push(ParsedAtomRelease {
             tag: ver,
             title,
@@ -498,51 +532,32 @@ pub fn parse_github_releases_atom(xml: &str) -> Vec<ParsedAtomRelease> {
     out
 }
 
+pub fn canonicalize_github_repo_url(raw: &str) -> Option<String> {
+    let clean_q = raw.trim().split(['?', '#']).next().unwrap_or("").trim_end_matches('/').trim_end_matches(".git");
+    let rest = clean_q.strip_prefix("https://github.com/")?;
+    let mut segs = rest.split('/').filter(|s| !s.is_empty());
+    let owner = segs.next()?;
+    let repo = segs.next()?;
+    Some(format!("https://github.com/{owner}/{repo}"))
+}
+
 fn fetch_github_atom_cached(repo_url: &str, store: Option<&RefitStore>) -> Option<Vec<ParsedAtomRelease>> {
-    let clean = repo_url.trim_end_matches('/').trim_end_matches(".git");
-    if !clean.starts_with("https://github.com/") {
-        return None;
-    }
-    let cache_key = format!("atom_cache:{clean}");
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    if let Some(st) = store {
-        if let Ok(Some(cached)) = st.get_meta(&cache_key) {
-            if let Some((ts_str, xml)) = cached.split_once('\n') {
-                if let Ok(ts) = ts_str.parse::<u64>() {
-                    if now.saturating_sub(ts) < 6 * 3600 {
-                        return Some(parse_github_releases_atom(xml));
-                    }
-                }
-            }
-        }
-    }
-
-    let curl = find_in_path("curl")?;
+    let clean = canonicalize_github_repo_url(repo_url)?;
     let atom_url = format!("{clean}/releases.atom");
-    let out = run_cmd_timeout(
-        &curl,
-        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "4", &atom_url],
-        None,
-        Duration::from_secs(5),
-    )
-    .ok()?;
-    if !out.status.success() {
+    let xml = crate::http::http_get_cached(&atom_url, 6 * 3600, false, 4, store)?;
+    if !xml.contains("<feed") {
         return None;
-    }
-    let xml = String::from_utf8_lossy(&out.stdout).to_string();
-    if let Some(st) = store {
-        let _ = st.set_meta(&cache_key, &format!("{now}\n{xml}"));
     }
     Some(parse_github_releases_atom(&xml))
 }
 
 fn normalize_distro_version(raw: &str) -> String {
     let no_epoch = raw.split_once(':').map(|(_, r)| r).unwrap_or(raw);
-    no_epoch.split('-').next().unwrap_or(no_epoch).to_string()
+    if let Some((head, tail)) = no_epoch.rsplit_once('-')
+        && !tail.is_empty() && tail.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+            return head.to_string();
+        }
+    no_epoch.to_string()
 }
 
 pub fn discover_apps_and_radar(
@@ -552,7 +567,7 @@ pub fn discover_apps_and_radar(
 ) -> (Vec<DiscoveredApp>, Vec<UpstreamAdvisory>, Vec<RawCandidate>) {
     let mut apps: Vec<DiscoveredApp> = Vec::new();
     let mut advisories: Vec<UpstreamAdvisory> = Vec::new();
-    let mut candidates: Vec<RawCandidate> = Vec::new();
+    let candidates: Vec<RawCandidate> = Vec::new();
 
     if !settings.check_appimages_and_standalone && !settings.check_upstream_radar {
         return (apps, advisories, candidates);
@@ -664,6 +679,13 @@ pub fn discover_apps_and_radar(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| e.exec_bin.clone());
 
+        let exec_base = Path::new(&exec_str)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if matches!(exec_base, "flatpak" | "sh" | "bash" | "env" | "xdg-open") {
+            continue;
+        }
         if let Some(pkg) = owners.get(&exec_str) {
             let is_foreign = foreign_pkgs.contains(pkg);
             let (pkg_ver, pkg_url) = installed_pkg_info
@@ -738,17 +760,27 @@ pub fn discover_apps_and_radar(
                     if slug.contains("antigravity") {
                         continue;
                     }
+                    let clean_name = fname
+                        .strip_suffix(".AppImage")
+                        .or_else(|| fname.strip_suffix(".appimage"))
+                        .unwrap_or(fname)
+                        .to_string();
                     let id = format!("appimage:{slug}");
+                    let upstream = settings
+                        .custom_app_sources
+                        .get(&id)
+                        .cloned()
+                        .or_else(|| extract_appimage_update_info(&p));
                     app_groups.entry(id.clone()).or_insert_with(|| DiscoveredApp {
                         id,
-                        name: fname.trim_end_matches(".AppImage").to_string(),
+                        name: clean_name,
                         ownership: OwnershipKind::AppImageManaged,
                         provider_label: "AppImage".to_string(),
                         installed_version: parse_version_from_filename(fname),
                         exec_path: Some(p.display().to_string()),
                         desktop_files: Vec::new(),
-                        upstream_url: None,
-                        update_channel: "unmonitored".to_string(),
+                        upstream_url: upstream.clone(),
+                        update_channel: if upstream.is_some() { "github_release" } else { "unmonitored" }.to_string(),
                         config_issues: Vec::new(),
                         icon_name: String::new(),
                     });
@@ -820,53 +852,80 @@ pub fn discover_apps_and_radar(
 
     if settings.check_upstream_radar {
         let mut radar_targets = Vec::new();
-        for app in &apps {
+        let mut prioritized: Vec<&DiscoveredApp> = apps
+            .iter()
+            .filter(|a| {
+                a.upstream_url.as_deref().is_some_and(|u| u.starts_with("https://github.com/"))
+                    && a.installed_version.is_some()
+            })
+            .collect();
+        prioritized.sort_by_key(|a| match a.ownership {
+            OwnershipKind::AppImageManaged | OwnershipKind::StandaloneManaged => 0u8,
+            OwnershipKind::AurManaged => 1u8,
+            _ => 2u8,
+        });
+        for app in prioritized.into_iter().take(40) {
             if let Some(ref url) = app.upstream_url {
-                if url.starts_with("https://github.com/") && app.installed_version.is_some() {
-                    radar_targets.push((app.clone(), url.clone()));
-                }
-            }
-            if radar_targets.len() >= 15 {
-                break;
+                radar_targets.push((app.clone(), url.clone()));
             }
         }
+
+        // Pre-warm HTTP ETag/TTL cache in parallel for all radar Atom feeds
+        let atom_urls: Vec<String> = radar_targets
+            .iter()
+            .filter_map(|(_, url)| canonicalize_github_repo_url(url).map(|c| format!("{c}/releases.atom")))
+            .collect();
+        let prefetched = crate::http::http_get_batch(&atom_urls, 6, 6 * 3600, 4);
 
         for (app, url) in radar_targets {
             let Some(cur_raw) = app.installed_version.as_deref() else {
                 continue;
             };
             let cur_norm = normalize_distro_version(cur_raw);
-            let Some(releases) = fetch_github_atom_cached(&url, store.as_ref()) else {
-                continue;
+            let releases = if let Some(xml) = canonicalize_github_repo_url(&url)
+                .map(|c| format!("{c}/releases.atom"))
+                .and_then(|au| prefetched.get(&au))
+                .filter(|x| x.contains("<feed"))
+            {
+                parse_github_releases_atom(xml)
+            } else {
+                let Some(r) = fetch_github_atom_cached(&url, store.as_ref()) else {
+                    continue;
+                };
+                r
             };
 
-            let best_stable = releases.iter().find(|r| !r.is_prerelease);
-            let best_any = releases.first();
+            let best_stable = releases
+                .iter()
+                .filter(|r| !r.is_prerelease)
+                .max_by(|a, b| crate::version::compare_versions(&a.tag, &b.tag));
+            let best_any = releases
+                .iter()
+                .max_by(|a, b| crate::version::compare_versions(&a.tag, &b.tag));
 
             if app.ownership == OwnershipKind::AppImageManaged {
-                if let Some(rel) = best_stable {
-                    if is_newer_semver(&cur_norm, &rel.tag) {
-                        let mut cand = RawCandidate::new(
-                            "appimage",
-                            "application",
-                            Some("appimage".into()),
-                            app.id.clone(),
-                            format!("AppImage güncellemesi · {}", app.exec_path.as_deref().unwrap_or("")),
-                            cur_norm.clone(),
-                            rel.tag.clone(),
-                            0,
-                            false, // Download URL resolution is checked when user binds direct asset or via zsync
-                        );
-                        cand.preferred_name = Some(app.name.clone());
-                        cand.unique_id = Some(app.id.clone());
-                        candidates.push(cand);
+                if let Some(rel) = best_stable
+                    && is_newer_semver(&cur_norm, &rel.tag) {
+                        advisories.push(UpstreamAdvisory {
+                            app_id: app.id.clone(),
+                            app_name: app.name.clone(),
+                            ownership: app.ownership,
+                            installed_version: cur_norm.clone(),
+                            upstream_version: rel.tag.clone(),
+                            is_prerelease: false,
+                            source_url: url.clone(),
+                            note: format!(
+                                "AppImage güncellemesi mevcut ({} → {}) · İndirme bağlantısını kaynak sayfasından güncelleyin",
+                                cur_norm, rel.tag
+                            ),
+                            icon_name: app.icon_name.clone(),
+                        });
                     }
-                }
                 continue;
             }
 
-            if let Some(rel) = best_stable {
-                if is_newer_semver(&cur_norm, &rel.tag) {
+            if let Some(rel) = best_stable
+                && is_newer_semver(&cur_norm, &rel.tag) {
                     advisories.push(UpstreamAdvisory {
                         app_id: app.id.clone(),
                         app_name: app.name.clone(),
@@ -890,17 +949,16 @@ pub fn discover_apps_and_radar(
                     });
                     continue;
                 }
-            }
 
-            if settings.include_prereleases {
-                if let Some(pre) = best_any.filter(|r| r.is_prerelease) {
-                    if is_newer_semver(&cur_norm, &pre.tag) || pre.title != cur_norm {
+            if settings.include_prereleases
+                && let Some(pre) = best_any.filter(|r| r.is_prerelease)
+                    && is_newer_semver(&cur_norm, &pre.tag) {
                         advisories.push(UpstreamAdvisory {
                             app_id: app.id.clone(),
                             app_name: app.name.clone(),
                             ownership: app.ownership,
                             installed_version: cur_norm.clone(),
-                            upstream_version: pre.title.clone(),
+                            upstream_version: pre.tag.clone(),
                             is_prerelease: true,
                             source_url: url.clone(),
                             note: format!(
@@ -910,12 +968,10 @@ pub fn discover_apps_and_radar(
                             icon_name: app.icon_name.clone(),
                         });
                     }
-                }
-            }
         }
     }
 
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.sort_by_key(|a| a.name.to_lowercase());
     (apps, advisories, candidates)
 }
 
@@ -949,40 +1005,6 @@ pub fn repair_app_desktop_entries(app_id: &str) -> io::Result<String> {
         }
     }
     Ok(format!("{repaired} masaüstü kısayolu onarıldı"))
-}
-
-/// Atomically installs a downloaded/verified AppImage and updates associated `.desktop` entries.
-pub fn atomic_replace_appimage(
-    staged_file: &Path,
-    target_file: &Path,
-    desktop_files: &[PathBuf],
-) -> io::Result<()> {
-    if !staged_file.is_file() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "Hazırlanan AppImage bulunamadı"));
-    }
-    if let Some(parent) = target_file.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::set_permissions(staged_file, fs::Permissions::from_mode(0o755))?;
-    let tmp = target_file.with_extension("AppImage.refit-new");
-    fs::copy(staged_file, &tmp)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-    fs::rename(&tmp, target_file)?;
-
-    for df in desktop_files {
-        if let Ok(txt) = fs::read_to_string(df) {
-            for line in txt.lines() {
-                if let Some(exec_raw) = line.trim().strip_prefix("Exec=") {
-                    if let Some(old_bin) = extract_exec_binary(exec_raw) {
-                        if old_bin.to_ascii_lowercase().ends_with(".appimage") && old_bin != target_file.display().to_string() {
-                            let _ = repair_desktop_exec_path(df, &old_bin, target_file);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

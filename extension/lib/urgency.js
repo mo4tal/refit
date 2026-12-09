@@ -146,5 +146,78 @@ export function buildNotificationKey(verdict, urgencySetting = 'normal') {
     if (!verdict?.shouldNotify)
         return '';
     const urg = String(urgencySetting || 'normal').trim().toLowerCase() || 'normal';
-    return `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}:${urg}`;
+    return `${verdict.reason}:${verdict.total}:${verdict.hardwareCount}:${verdict.securityCount ?? 0}:${urg}`;
+}
+
+/**
+ * Formats an honest post-update notification from `UpdateFinished` + `GetLastRunManifest`.
+ *
+ * @param {object} info
+ * @param {object|null} manifest
+ * @param {boolean} rebootRequired
+ * @param {(s: string) => string} [_]
+ * @returns {{ title: string, body: string, askCleanup: boolean, offerOpenRefit: boolean, offerReboot: boolean }}
+ */
+export function formatFinishedNotification(info, manifest, rebootRequired, _ = s => s) {
+    const status = info?.status ?? 'failed';
+    const diagTitle = manifest?.diagnostics?.[0]?.title || '';
+    const updatedCount = Number(manifest?.updated_count ?? 0);
+    const failedCount = Number(manifest?.failed_count ?? 0);
+
+    switch (status) {
+    case 'already_up_to_date':
+        return {
+            title: _('Already up to date'),
+            body: _('All packages were already up to date.'),
+            askCleanup: false,
+            offerOpenRefit: false,
+            offerReboot: false,
+        };
+    case 'success':
+        return {
+            title: _('Updates completed'),
+            body: rebootRequired
+                ? _('A restart is required to finish applying updates.')
+                : _('All selected updates finished cleanly.'),
+            askCleanup: true,
+            offerOpenRefit: false,
+            offerReboot: Boolean(rebootRequired),
+        };
+    case 'partial': {
+        const counts = `${updatedCount} ${_('updated')}, ${failedCount} ${_('failed')}`;
+        return {
+            title: _('Updates partially completed'),
+            body: diagTitle
+                ? `${counts} · ${diagTitle}`
+                : `${counts} · ${_('Open Refit to inspect the diagnostic report.')}`,
+            askCleanup: false,
+            offerOpenRefit: true,
+            offerReboot: Boolean(rebootRequired),
+        };
+    }
+    case 'blocked_lock':
+        return {
+            title: _('Another package manager is running'),
+            body: diagTitle || _('Open Refit to inspect the diagnostic report.'),
+            askCleanup: false,
+            offerOpenRefit: true,
+            offerReboot: false,
+        };
+    case 'cancelled':
+        return {
+            title: _('Update cancelled'),
+            body: diagTitle || _('Open Refit to inspect the diagnostic report.'),
+            askCleanup: false,
+            offerOpenRefit: true,
+            offerReboot: false,
+        };
+    default:
+        return {
+            title: _('Update failed'),
+            body: diagTitle || _('Open Refit to inspect the diagnostic report.'),
+            askCleanup: false,
+            offerOpenRefit: true,
+            offerReboot: false,
+        };
+    }
 }

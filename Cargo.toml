@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "crates/refit-core",
     "crates/refit-daemon",
-    "crates/refit-helper",
     "crates/refit-gui",
     "crates/refit-tui",
 ]

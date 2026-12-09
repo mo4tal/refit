@@ -252,12 +252,14 @@ export function resolveDisplayName(input) {
     }
 
     // Handle reverse-DNS Flatpak IDs when AppStream is missing (e.g. org.gnome.Loupe -> Loupe)
-    if (/^[a-z0-9_]+(\.[a-z0-9_-]+){2,}$/i.test(rawName)) {
+    if (/^(org|com|io|net|dev|app|me|moe|xyz|de|fr|uk|tr)(\.[a-z0-9_-]+){2,}$/i.test(rawName)) {
         const lastSegment = rawName.split('.').pop();
-        return {
-            displayName: formatToken(lastSegment),
-            source: 'fallback',
-        };
+        if (lastSegment && !/^\d+$/.test(lastSegment)) {
+            return {
+                displayName: formatToken(lastSegment),
+                source: 'fallback',
+            };
+        }
     }
 
     // Handle well-known structural prefixes/suffixes cleanly
@@ -323,21 +325,33 @@ export function diffVersions(currentVer, newVer) {
     while (i < maxLen && oldStr[i] === newStr[i])
         i++;
 
-    // Snap common prefix back to separator if split mid-number
+    // Snap common prefix back to separator if split mid-number/identifier
     let splitAt = i;
-    while (splitAt > 0 && /[0-9a-z]/i.test(oldStr[splitAt - 1]) && /[0-9a-z]/i.test(oldStr[splitAt] ?? ''))
+    while (splitAt > 0 && /[0-9a-z]/i.test(oldStr[splitAt - 1])
+        && (/[0-9a-z]/i.test(oldStr[splitAt] ?? '') || /[0-9a-z]/i.test(newStr[splitAt] ?? '')))
         splitAt--;
 
-    const stripEpoch = v => v.replace(/^\d+:/, '');
-    const [oldUpstream, oldRel = ''] = stripEpoch(oldStr).split('-', 2);
-    const [newUpstream, newRel = ''] = stripEpoch(newStr).split('-', 2);
+    const parseEpoch = v => {
+        const m = v.match(/^(\d+):(.*)$/);
+        return m ? [Number.parseInt(m[1], 10), m[2]] : [0, v];
+    };
+    const [oldEpoch, oldNoEpoch] = parseEpoch(oldStr);
+    const [newEpoch, newNoEpoch] = parseEpoch(newStr);
+    const [oldUpstream, oldRel = ''] = oldNoEpoch.split('-', 2);
+    const [newUpstream, newRel = ''] = newNoEpoch.split('-', 2);
 
     let bump = 'unknown';
-    if (oldUpstream === newUpstream && oldRel !== newRel) {
+    if (oldEpoch !== newEpoch) {
+        bump = 'major';
+    } else if (oldUpstream === newUpstream && oldRel !== newRel) {
         bump = 'rebuild';
     } else {
-        const oldParts = oldUpstream.split('.').map(p => Number.parseInt(p, 10));
-        const newParts = newUpstream.split('.').map(p => Number.parseInt(p, 10));
+        const parseSeg = s => {
+            const m = String(s).match(/^(\d+)/);
+            return m ? Number.parseInt(m[1], 10) : Number.NaN;
+        };
+        const oldParts = oldUpstream.split('.').map(parseSeg);
+        const newParts = newUpstream.split('.').map(parseSeg);
         if (!Number.isNaN(oldParts[0]) && !Number.isNaN(newParts[0])) {
             if (oldParts[0] !== newParts[0])
                 bump = 'major';

@@ -12,11 +12,14 @@ import { SmartBootGate } from './lib/bootGate.js';
 import { CompanionBridge } from './lib/companion.js';
 import { formatBytes } from './lib/compat.js';
 import { MetadataResolver } from './lib/metadata.js';
+import { resolveDisplayName } from './lib/naming.js';
 import { RefitPanelIndicator, RefitQuickIndicator } from './lib/panel.js';
 import { scanStandalone } from './lib/providers.js';
 import {
     buildNotificationKey,
+    classifyUrgency,
     evaluateNotification,
+    formatFinishedNotification,
     resolveNotificationUrgency,
 } from './lib/urgency.js';
 import {
@@ -34,6 +37,8 @@ export default class RefitExtension extends Extension {
         this._notifSource = null;
         this._updateNotif = null;
         this._suppressUpdateNotify = false;
+        this._inRunCheck = false;
+        this._handlingFinished = false;
         this._indicator = null;
         this._lastNotifiedKey = '';
 
@@ -52,10 +57,23 @@ export default class RefitExtension extends Extension {
 
         this._companion = new CompanionBridge({
             onSnapshotUpdated: () => {
+                if (this._inRunCheck || this._handlingFinished)
+                    return;
                 const quiet = Boolean(this._state?.updating) || this._suppressUpdateNotify;
                 this._syncFromCompanion(false, { notify: !quiet });
             },
-            onFinished: info => this._onCompanionFinished(info),
+            onFinished: info => {
+                this._onCompanionFinished(info).catch(err => {
+                    console.error(`[Refit] Finished handler error: ${err?.message ?? err}`);
+                });
+            },
+            onDaemonLost: () => {
+                if (!this._state?.updating)
+                    return;
+                this._state.updating = false;
+                this._suppressUpdateNotify = false;
+                this._refreshUi();
+            },
         });
 
         this._mountIndicator();
@@ -79,6 +97,11 @@ export default class RefitExtension extends Extension {
             this._settings.connect('changed::always-notify-security', () => {
                 this._lastNotifiedKey = '';
             }),
+            this._settings.connect('changed::boot-delay-seconds', () => this._bootGate?.reschedule()),
+            this._settings.connect('changed::check-interval-minutes', () => this._bootGate?.reschedule()),
+            this._settings.connect('changed::skip-on-metered', () => this._bootGate?.reschedule()),
+            this._settings.connect('changed::skip-on-power-saver', () => this._bootGate?.reschedule()),
+            this._settings.connect('changed::skip-on-fullscreen', () => this._bootGate?.reschedule()),
         ];
 
         this._bootGate = new SmartBootGate(
@@ -141,6 +164,7 @@ export default class RefitExtension extends Extension {
         }
         this._updateNotif = null;
         this._suppressUpdateNotify = false;
+        this._inRunCheck = false;
 
         this._state = null;
     }
@@ -150,7 +174,10 @@ export default class RefitExtension extends Extension {
         const onExternalExit = () => {
             if (!this._state || this._cancellable?.is_cancelled())
                 return;
-            this._runCheck(true, { notify: false });
+            if (this._companion?.available)
+                this._syncFromCompanion(false, { notify: false });
+            else
+                this._runCheck(true, { notify: false });
         };
         const actions = {
             onSilent: () => this._startSilent(),
@@ -201,30 +228,44 @@ export default class RefitExtension extends Extension {
             this._state.companionAvailable = hasCompanion;
 
             if (hasCompanion) {
+                let syncedOk = false;
                 const prevSuppress = this._suppressUpdateNotify;
                 if (!notify)
                     this._suppressUpdateNotify = true;
+                this._inRunCheck = true;
                 try {
                     await this._companion.checkUpdates(force);
-                    await this._syncFromCompanion(forceNotify, { notify });
+                    syncedOk = true;
+                } catch (err) {
+                    console.warn(`[Refit] Companion check failed, falling back to standalone: ${err?.message ?? err}`);
+                    if (this._state)
+                        this._state.companionAvailable = false;
                 } finally {
-                    this._suppressUpdateNotify = prevSuppress;
+                    this._inRunCheck = false;
                 }
-            } else {
-                const res = await scanStandalone(this._settings, this._metadata, this._cancellable);
-                if (!this._state || this._cancellable.is_cancelled())
+                if (syncedOk) {
+                    try {
+                        await this._syncFromCompanion(forceNotify, { notify });
+                    } finally {
+                        this._suppressUpdateNotify = prevSuppress;
+                    }
                     return;
-
-                this._state.items = res.items;
-                this._state.errors = res.errors;
-                this._state.hasCheckedOnce = true;
-                this._state.rebootRequired = checkRebootRequired();
-                this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
-                if (notify)
-                    this._maybeNotify(forceNotify);
-                else
-                    this._recordCurrentNotificationKey();
+                }
+                this._suppressUpdateNotify = prevSuppress;
             }
+            const res = await scanStandalone(this._settings, this._metadata, this._cancellable);
+            if (!this._state || this._cancellable.is_cancelled())
+                return;
+
+            this._state.items = res.items;
+            this._state.errors = res.errors;
+            this._state.hasCheckedOnce = true;
+            this._state.rebootRequired = checkRebootRequired();
+            this._state.lastCheckedLabel = GLib.DateTime.new_now_local().format('%H:%M');
+            if (notify)
+                this._maybeNotify(forceNotify);
+            else
+                this._recordCurrentNotificationKey();
         } catch (err) {
             if (this._cancellable && !this._cancellable.is_cancelled())
                 console.error(`[Refit] Check failed: ${err.message ?? err}`);
@@ -244,7 +285,27 @@ export default class RefitExtension extends Extension {
             const snap = await this._companion.getSnapshot();
             if (!this._state || !snap)
                 return;
-            this._state.items = snap.items ?? [];
+            const hwPatterns = this._settings?.get_strv('hardware-package-patterns') ?? [];
+            const overridesVar = this._settings?.get_value('name-overrides');
+            const userOverrides = overridesVar ? overridesVar.deepUnpack() : {};
+            const hasOverrides = Object.keys(userOverrides).length > 0;
+            const hasHw = hwPatterns.length > 0;
+            this._state.items = (snap.items ?? []).map(it => {
+                let item = it;
+                if (hasOverrides && userOverrides[item.raw_name ?? item.rawName]) {
+                    const named = resolveDisplayName({
+                        rawName: item.raw_name ?? item.rawName,
+                        userOverrides,
+                    });
+                    item = { ...item, displayName: named.displayName, display_name: named.displayName };
+                }
+                if (hasHw) {
+                    const urg = classifyUrgency({ ...item, rawName: item.raw_name ?? item.rawName }, hwPatterns);
+                    if (urg !== item.urgency)
+                        item = { ...item, urgency: urg };
+                }
+                return item;
+            });
             this._state.errors = snap.errors ?? [];
             this._state.hasCheckedOnce = true;
             this._state.rebootRequired = Boolean(snap.reboot_required) || checkRebootRequired();
@@ -313,7 +374,10 @@ export default class RefitExtension extends Extension {
         const onExternalExit = () => {
             if (!this._state || this._cancellable?.is_cancelled())
                 return;
-            this._runCheck(true, { notify: false });
+            if (this._companion?.available)
+                this._syncFromCompanion(false, { notify: false });
+            else
+                this._runCheck(true, { notify: false });
         };
         this._sendNotification(title, body, [
             { label: _('Check & Update'), cb: () => this._startSilent() },
@@ -323,7 +387,7 @@ export default class RefitExtension extends Extension {
     }
 
     async _startSilent() {
-        if (!this._state || this._state.updating)
+        if (!this._state || this._state.updating || this._state.busy)
             return;
 
         this._state.updating = true;
@@ -339,6 +403,7 @@ export default class RefitExtension extends Extension {
             this._updateNotif = null;
         }
 
+        let handedOffToCompanion = false;
         try {
             // Re-probe companion so we never miss a running daemon
             const hasCompanion = await this._companion.probe();
@@ -374,7 +439,7 @@ export default class RefitExtension extends Extension {
                 return;
 
             if (res.message === 'companion_started') {
-                await this._syncFromCompanion(false, { notify: false });
+                handedOffToCompanion = true;
                 return;
             }
 
@@ -390,7 +455,18 @@ export default class RefitExtension extends Extension {
             this._recordCurrentNotificationKey();
             this._refreshUi();
 
-            if (res.needsTerminal) {
+            if (!res.ok) {
+                const onTermExit = () => {
+                    if (!this._state || this._cancellable?.is_cancelled())
+                        return;
+                    this._runCheck(true, { notify: false });
+                };
+                this._sendNotification(
+                    _('Update failed'),
+                    _('One or more package updates failed. Check Terminal or Refit for details.'),
+                    [{ label: _('Terminal'), cb: () => launchTerminalUpdate(this._settings, this._companion, onTermExit) }]
+                );
+            } else if (res.needsTerminal) {
                 const onTermExit = () => {
                     if (!this._state || this._cancellable?.is_cancelled())
                         return;
@@ -412,67 +488,70 @@ export default class RefitExtension extends Extension {
                 );
             }
         } catch (err) {
-            if (!this._cancellable?.is_cancelled())
+            if (!this._cancellable?.is_cancelled()) {
                 console.error(`[Refit] Silent update error: ${err.message ?? err}`);
+                this._sendNotification(_('Update failed'), err?.message ?? String(err), []);
+            }
         } finally {
-            this._suppressUpdateNotify = false;
-            if (this._state) {
-                this._state.updating = false;
-                this._refreshUi();
+            if (!handedOffToCompanion || this._cancellable?.is_cancelled()) {
+                this._suppressUpdateNotify = false;
+                if (this._state) {
+                    this._state.updating = false;
+                    this._refreshUi();
+                }
             }
         }
     }
 
-    _onCompanionFinished(info) {
-        if (!this._state)
+    async _onCompanionFinished(info) {
+        if (!this._state || this._cancellable?.is_cancelled())
             return;
         this._state.updating = false;
+        this._suppressUpdateNotify = false;
         this._state.rebootRequired = Boolean(info.rebootRequired) || checkRebootRequired();
         this._refreshUi();
-        this._syncFromCompanion(false, { notify: false });
 
-        if (info.status === 'already_up_to_date') {
-            this._sendNotification(
-                _('Already up to date'),
-                _('All packages were already up to date.'),
-                []
-            );
-            return;
+        this._handlingFinished = true;
+        try {
+            await this._syncFromCompanion(false, { notify: false });
+        } finally {
+            this._handlingFinished = false;
         }
+        if (!this._state || this._cancellable?.is_cancelled())
+            return;
 
+        const manifest = this._companion?.available
+            ? await this._companion.getLastRunManifest().catch(() => null)
+            : null;
+        if (!this._state || this._cancellable?.is_cancelled())
+            return;
+
+        const summary = formatFinishedNotification(info, manifest, this._state.rebootRequired, _);
         const actions = [];
-        if (this._state.rebootRequired)
+        if (summary.offerReboot)
             actions.push({ label: _('Restart Now'), cb: () => this._requestReboot() });
-        if (this._companion?.available) {
-            this._companion.getCleanupReport().then(rep => {
-                if (!this._state || this._cancellable?.is_cancelled())
-                    return;
-                const safeBytes = Number(rep?.total_safe_bytes ?? 0);
-                if (safeBytes >= 512 * 1024 * 1024) {
-                    actions.push({
-                        label: `${_('Review Cleanup')} (${formatBytes(safeBytes)})`,
-                        cb: () => this._companion.openGui('cleanup'),
-                    });
-                }
-                this._sendNotification(
-                    info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
-                    this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
-                    actions
-                );
-            }).catch(() => {
-                this._sendNotification(
-                    info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
-                    this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
-                    actions
-                );
+        if (summary.offerOpenRefit) {
+            actions.push({
+                label: _('Open Refit'),
+                cb: () => launchGuiUpdate(this._companion, () => this.openPreferences(), null),
             });
-            return;
         }
-        this._sendNotification(
-            info.status === 'success' ? _('Updates completed') : _('Updates finished with warnings'),
-            this._state.rebootRequired ? _('A restart is required to finish applying updates.') : _('Your system is now up to date.'),
-            actions
-        );
+        if (summary.askCleanup && this._companion?.available) {
+            const rep = await this._companion.getCleanupReport().catch(() => null);
+            if (!this._state || this._cancellable?.is_cancelled())
+                return;
+            const safeBytes = Number(rep?.total_safe_bytes ?? 0);
+            if (safeBytes >= 512 * 1024 * 1024) {
+                actions.push({
+                    label: `${_('Review Cleanup')} (${formatBytes(safeBytes)})`,
+                    cb: () => this._companion.openGui('cleanup'),
+                });
+            }
+        }
+
+        if (!this._state || this._cancellable?.is_cancelled())
+            return;
+        this._sendNotification(summary.title, summary.body, actions);
     }
 
     _onNotificationUrgencyChanged() {

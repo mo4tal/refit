@@ -10,7 +10,7 @@
 
 use crate::checkpoint::{build_rollback_plan, create_checkpoint, default_checkpoints_dir, list_checkpoints};
 use crate::diagnostics::{
-    analyze_step_failure, is_package_manager_process_alive, verify_post_update_boot_health, DiagnosticFinding,
+    analyze_step_failure, is_package_manager_process_alive, verify_post_update_boot_health, DiagnosticFinding, FailureKind,
 };
 use crate::model::{RunManifest, UpdateItem};
 use crate::preflight::{
@@ -20,12 +20,26 @@ use crate::preflight::{
 pub use crate::preflight::find_user_tool;
 use crate::rawlog::{prune_old_runs, write_manifest, RawLogRun};
 use crate::storage::RefitStore;
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub type CancelFlag = Arc<AtomicBool>;
+
+#[derive(Debug, Clone)]
+pub struct UpdateProgressEvent {
+    pub phase: String,
+    pub provider: String,
+    pub step_index: usize,
+    pub total_steps: usize,
+    pub fraction: f64,
+}
 
 #[derive(Debug, Clone)]
 pub struct PlannedStep {
@@ -33,26 +47,22 @@ pub struct PlannedStep {
     pub label: String,
     pub argv: Vec<String>,
     pub needs_root: bool,
+    pub item_count: usize,
 }
 
 pub fn default_runs_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("refit").join("runs")
+    crate::paths::default_runs_dir()
 }
 
 /// Finds a companion binary (`refit-gui`, `refit-tui`, `refitd`) checking sibling dir, `~/.local/bin`, and PATH.
 pub fn find_companion_bin(name: &str) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             let sib = dir.join(name);
             if sib.is_file() {
                 return Some(sib);
             }
         }
-    }
     if let Some(home) = std::env::var_os("HOME") {
         let local = PathBuf::from(home).join(".local/bin").join(name);
         if local.is_file() {
@@ -62,24 +72,23 @@ pub fn find_companion_bin(name: &str) -> Option<PathBuf> {
     find_in_path(name)
 }
 
-fn is_opensuse_rolling() -> bool {
-    fs::read_to_string("/etc/os-release")
-        .map(|s| {
-            let l = s.to_lowercase();
-            l.contains("tumbleweed") || l.contains("slowroll")
-        })
-        .unwrap_or(false)
-}
-
 /// Builds the ordered, allowlisted execution plan for all selected update items across OS & developer ecosystems.
 /// Always uses non-blocking confirmation flags + graphical Polkit so child processes can NEVER hang on invisible TTY prompts.
 pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec<PlannedStep> {
     let active: Vec<&UpdateItem> = items.iter().filter(|i| !i.held).collect();
     let has_provider = |p: &str| active.iter().any(|i| i.provider == p);
+    let count_provider = |p: &str| active.iter().filter(|i| i.provider == p).count();
     let selected_names = |p: &str| -> Vec<String> {
         active
             .iter()
             .filter(|i| i.provider == p)
+            .map(|i| i.raw_name.clone())
+            .collect()
+    };
+    let held_names = |p: &str| -> Vec<String> {
+        items
+            .iter()
+            .filter(|i| i.held && i.provider == p)
             .map(|i| i.raw_name.clone())
             .collect()
     };
@@ -89,157 +98,80 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
 
     // 1. OS System Packages (strictly via Polkit, non-blocking confirmation)
     if has_provider("pacman") {
+        let mut argv = vec![
+            priv_cmd.clone(),
+            resolve_sys_bin("pacman", "/usr/bin/pacman"),
+            "-Syu".into(),
+            "--noconfirm".into(),
+            "--needed".into(),
+        ];
+        let held_pac = held_names("pacman");
+        if !held_pac.is_empty() {
+            argv.push("--ignore".into());
+            argv.push(held_pac.join(","));
+        }
         steps.push(PlannedStep {
             provider: "pacman".into(),
             label: "Sistem paketleri (pacman -Syu)".into(),
-            argv: vec![
-                priv_cmd.clone(),
-                resolve_sys_bin("pacman", "/usr/bin/pacman"),
-                "-Syu".into(),
-                "--noconfirm".into(),
-                "--needed".into(),
-            ],
+            argv,
             needs_root: true,
-        });
-    } else if has_provider("rpm-ostree") {
-        steps.push(PlannedStep {
-            provider: "rpm-ostree".into(),
-            label: "Atomik sistem imajı (rpm-ostree upgrade)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("rpm-ostree", "/usr/bin/rpm-ostree"), "upgrade".into()],
-            needs_root: true,
-        });
-    } else if has_provider("bootc") {
-        steps.push(PlannedStep {
-            provider: "bootc".into(),
-            label: "Konteyner sistem imajı (bootc upgrade)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("bootc", "/usr/bin/bootc"), "upgrade".into()],
-            needs_root: true,
-        });
-    } else if has_provider("eopkg") {
-        steps.push(PlannedStep {
-            provider: "eopkg".into(),
-            label: "Sistem paketleri (eopkg up -y)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("eopkg", "/usr/bin/eopkg"), "up".into(), "-y".into()],
-            needs_root: true,
-        });
-    } else if has_provider("emerge") {
-        steps.push(PlannedStep {
-            provider: "emerge".into(),
-            label: "Gentoo Portage (emerge -uDN @world)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("emerge", "/usr/bin/emerge"), "-uDN".into(), "@world".into()],
-            needs_root: true,
-        });
-    } else if has_provider("dnf5") {
-        steps.push(PlannedStep {
-            provider: "dnf5".into(),
-            label: "Sistem paketleri (dnf5 upgrade)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("dnf5", "/usr/bin/dnf5"), "upgrade".into(), "-y".into()],
-            needs_root: true,
-        });
-    } else if has_provider("dnf") {
-        steps.push(PlannedStep {
-            provider: "dnf".into(),
-            label: "Sistem paketleri (dnf upgrade)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("dnf", "/usr/bin/dnf"), "upgrade".into(), "-y".into()],
-            needs_root: true,
-        });
-    } else if has_provider("apt") {
-        steps.push(PlannedStep {
-            provider: "apt".into(),
-            label: "Sistem paketleri (apt-get dist-upgrade)".into(),
-            argv: vec![
-                priv_cmd.clone(),
-                resolve_sys_bin("apt-get", "/usr/bin/apt-get"),
-                "dist-upgrade".into(),
-                "-y".into(),
-                "-o".into(),
-                "Dpkg::Options::=--force-confdef".into(),
-                "-o".into(),
-                "Dpkg::Options::=--force-confold".into(),
-            ],
-            needs_root: true,
-        });
-    } else if has_provider("zypper") {
-        let sub = if is_opensuse_rolling() { "dup" } else { "update" };
-        steps.push(PlannedStep {
-            provider: "zypper".into(),
-            label: format!("Sistem paketleri (zypper {sub})"),
-            argv: vec![
-                priv_cmd.clone(),
-                resolve_sys_bin("zypper", "/usr/bin/zypper"),
-                "--non-interactive".into(),
-                sub.into(),
-            ],
-            needs_root: true,
-        });
-    } else if has_provider("xbps") {
-        steps.push(PlannedStep {
-            provider: "xbps".into(),
-            label: "Sistem paketleri (xbps-install -Suy)".into(),
-            argv: vec![priv_cmd.clone(), resolve_sys_bin("xbps-install", "/usr/bin/xbps-install"), "-Suy".into()],
-            needs_root: true,
-        });
-    } else if has_provider("apk") {
-        let apk_bin = resolve_sys_bin("apk", "/sbin/apk");
-        steps.push(PlannedStep {
-            provider: "apk".into(),
-            label: "Sistem paketleri (apk upgrade)".into(),
-            argv: vec![priv_cmd.clone(), apk_bin, "upgrade".into()],
-            needs_root: true,
-        });
-    } else if has_provider("nixos") {
-        steps.push(PlannedStep {
-            provider: "nixos".into(),
-            label: "NixOS sistem nesli (nixos-rebuild switch --upgrade)".into(),
-            argv: vec![
-                priv_cmd.clone(),
-                resolve_sys_bin("nixos-rebuild", "/run/current-system/sw/bin/nixos-rebuild"),
-                "switch".into(),
-                "--upgrade".into(),
-            ],
-            needs_root: true,
+            item_count: count_provider("pacman"),
         });
     }
 
     // 2. AUR Helpers (runs unprivileged for makepkg, uses graphical Polkit `--sudo <pkexec>` for install)
     if has_provider("paru") {
         if let Some(bin) = find_user_tool("paru") {
+            let mut argv = vec![
+                bin.display().to_string(),
+                "-Sua".into(),
+                "--noconfirm".into(),
+                "--skipreview".into(),
+                "--nopgpfetch".into(),
+                "--sudo".into(),
+                priv_cmd.clone(),
+            ];
+            let held_aur = held_names("paru");
+            if !held_aur.is_empty() {
+                argv.push("--ignore".into());
+                argv.push(held_aur.join(","));
+            }
             steps.push(PlannedStep {
                 provider: "paru".into(),
                 label: "AUR paketleri (paru -Sua)".into(),
-                argv: vec![
-                    bin.display().to_string(),
-                    "-Sua".into(),
-                    "--noconfirm".into(),
-                    "--skipreview".into(),
-                    "--nopgpfetch".into(),
-                    "--sudo".into(),
-                    priv_cmd.clone(),
-                ],
+                argv,
                 needs_root: false,
+                item_count: count_provider("paru"),
             });
         }
     } else if has_provider("yay") {
         if let Some(bin) = find_user_tool("yay") {
+            let mut argv = vec![
+                bin.display().to_string(),
+                "-Sua".into(),
+                "--noconfirm".into(),
+                "--answerdiff".into(),
+                "None".into(),
+                "--answerclean".into(),
+                "None".into(),
+                "--sudo".into(),
+                priv_cmd.clone(),
+            ];
+            let held_aur = held_names("yay");
+            if !held_aur.is_empty() {
+                argv.push("--ignore".into());
+                argv.push(held_aur.join(","));
+            }
             steps.push(PlannedStep {
                 provider: "yay".into(),
                 label: "AUR paketleri (yay -Sua)".into(),
-                argv: vec![
-                    bin.display().to_string(),
-                    "-Sua".into(),
-                    "--noconfirm".into(),
-                    "--answerdiff".into(),
-                    "None".into(),
-                    "--answerclean".into(),
-                    "None".into(),
-                    "--sudo".into(),
-                    priv_cmd.clone(),
-                ],
+                argv,
                 needs_root: false,
+                item_count: count_provider("yay"),
             });
         }
-    } else if has_provider("pikaur") {
-        if let Some(bin) = find_user_tool("pikaur") {
+    } else if has_provider("pikaur")
+        && let Some(bin) = find_user_tool("pikaur") {
             steps.push(PlannedStep {
                 provider: "pikaur".into(),
                 label: "AUR paketleri (pikaur -Sua)".into(),
@@ -250,14 +182,14 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                     "--noedit".into(),
                 ],
                 needs_root: false,
+                item_count: count_provider("pikaur"),
             });
         }
-    }
 
     // 3. Flatpak (built-in Polkit for `--system`, passwordless for `--user`, respects exact selected refs)
     let flatpak_items: Vec<&&UpdateItem> = active.iter().filter(|i| i.provider == "flatpak").collect();
-    if !flatpak_items.is_empty() {
-        if let Some(bin) = find_user_tool("flatpak") {
+    if !flatpak_items.is_empty()
+        && let Some(bin) = find_user_tool("flatpak") {
             let mut system_refs = Vec::new();
             let mut user_refs = Vec::new();
             let mut generic_fallback = false;
@@ -283,11 +215,13 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                     "--noninteractive".into(),
                 ];
                 argv.extend(system_refs.clone());
+                let sys_cnt = system_refs.len();
                 steps.push(PlannedStep {
                     provider: "flatpak".into(),
-                    label: format!("Flatpak sistem paketleri ({})", system_refs.len()),
+                    label: format!("Flatpak sistem paketleri ({})", sys_cnt),
                     argv,
                     needs_root: false,
+                    item_count: sys_cnt,
                 });
             }
             if !user_refs.is_empty() {
@@ -299,11 +233,13 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                     "--noninteractive".into(),
                 ];
                 argv.extend(user_refs.clone());
+                let usr_cnt = user_refs.len();
                 steps.push(PlannedStep {
                     provider: "flatpak".into(),
-                    label: format!("Flatpak kullanıcı paketleri ({})", user_refs.len()),
+                    label: format!("Flatpak kullanıcı paketleri ({})", usr_cnt),
                     argv,
                     needs_root: false,
+                    item_count: usr_cnt,
                 });
             }
             if generic_fallback || (system_refs.is_empty() && user_refs.is_empty()) {
@@ -317,10 +253,10 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                         "--noninteractive".into(),
                     ],
                     needs_root: false,
+                    item_count: flatpak_items.len(),
                 });
             }
         }
-    }
 
     // 4. Snap
     if has_provider("snap") {
@@ -331,26 +267,27 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                 label: "Snap paketleri".into(),
                 argv: vec![priv_cmd, snap_bin, "refresh".into()],
                 needs_root: true,
+                item_count: count_provider("snap"),
             });
         }
     }
 
     // 5. Hardware Firmware (fwupd — built-in Polkit)
-    if has_provider("fwupd") {
-        if let Some(bin) = find_user_tool("fwupdmgr") {
+    if has_provider("fwupd")
+        && let Some(bin) = find_user_tool("fwupdmgr") {
             steps.push(PlannedStep {
                 provider: "fwupd".into(),
                 label: "Donanım Firmware (fwupd)".into(),
                 argv: vec![bin.display().to_string(), "update".into(), "-y".into()],
                 needs_root: false,
+                item_count: count_provider("fwupd"),
             });
         }
-    }
 
     // 6. Developer & User Toolchains (bun, npm, pnpm, cargo, rustup, uv, pipx, brew, mise)
     let bun_pkgs = selected_names("bun");
-    if !bun_pkgs.is_empty() {
-        if let Some(bin) = find_user_tool("bun") {
+    if !bun_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("bun") {
             let mut argv = vec![bin.display().to_string(), "add".into(), "-g".into()];
             for p in &bun_pkgs {
                 argv.push(format!("{p}@latest"));
@@ -360,13 +297,13 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                 label: format!("Bun global paketleri ({})", bun_pkgs.join(", ")),
                 argv,
                 needs_root: false,
+                item_count: bun_pkgs.len(),
             });
         }
-    }
 
     let npm_pkgs = selected_names("npm");
-    if !npm_pkgs.is_empty() {
-        if let Some(bin) = find_user_tool("npm") {
+    if !npm_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("npm") {
             let mut argv = vec![bin.display().to_string(), "install".into(), "-g".into()];
             for p in &npm_pkgs {
                 argv.push(format!("{p}@latest"));
@@ -376,13 +313,13 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                 label: format!("Global Node paketleri ({})", npm_pkgs.join(", ")),
                 argv,
                 needs_root: false,
+                item_count: npm_pkgs.len(),
             });
         }
-    }
 
     let pnpm_pkgs = selected_names("pnpm");
-    if !pnpm_pkgs.is_empty() {
-        if let Some(bin) = find_user_tool("pnpm") {
+    if !pnpm_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("pnpm") {
             let mut argv = vec![bin.display().to_string(), "add".into(), "-g".into()];
             for p in &pnpm_pkgs {
                 argv.push(format!("{p}@latest"));
@@ -392,13 +329,13 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                 label: format!("pnpm global paketleri ({})", pnpm_pkgs.join(", ")),
                 argv,
                 needs_root: false,
+                item_count: pnpm_pkgs.len(),
             });
         }
-    }
 
     let cargo_pkgs = selected_names("cargo");
-    if !cargo_pkgs.is_empty() {
-        if let Some(bin) = find_user_tool("cargo") {
+    if !cargo_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("cargo") {
             let mut argv = vec![bin.display().to_string(), "install".into()];
             argv.extend(cargo_pkgs.clone());
             argv.push("--locked".into());
@@ -407,169 +344,165 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                 label: format!("Cargo ikilileri ({})", cargo_pkgs.join(", ")),
                 argv,
                 needs_root: false,
+                item_count: cargo_pkgs.len(),
             });
         }
-    }
 
-    if has_provider("rustup") {
-        if let Some(bin) = find_user_tool("rustup") {
+    if has_provider("rustup")
+        && let Some(bin) = find_user_tool("rustup") {
             steps.push(PlannedStep {
                 provider: "rustup".into(),
                 label: "Rust toolchain (rustup update)".into(),
                 argv: vec![bin.display().to_string(), "update".into()],
                 needs_root: false,
+                item_count: count_provider("rustup"),
             });
         }
-    }
 
-    if has_provider("uv") {
-        if let Some(bin) = find_user_tool("uv") {
+    let uv_pkgs = selected_names("uv");
+    if !uv_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("uv") {
+            let mut argv = vec![bin.display().to_string(), "tool".into(), "upgrade".into()];
+            let label = if !held_names("uv").is_empty() || uv_pkgs.len() == 1 {
+                argv.extend(uv_pkgs.clone());
+                format!("Python CLI araçları (uv tool upgrade {})", uv_pkgs.join(", "))
+            } else {
+                argv.push("--all".into());
+                "Python CLI araçları (uv tool upgrade --all)".into()
+            };
             steps.push(PlannedStep {
                 provider: "uv".into(),
-                label: "Python CLI araçları (uv tool upgrade --all)".into(),
-                argv: vec![bin.display().to_string(), "tool".into(), "upgrade".into(), "--all".into()],
+                label,
+                argv,
                 needs_root: false,
+                item_count: uv_pkgs.len(),
             });
         }
-    }
 
-    if has_provider("pipx") {
-        if let Some(bin) = find_user_tool("pipx") {
-            steps.push(PlannedStep {
-                provider: "pipx".into(),
-                label: "pipx uygulamaları (pipx upgrade-all)".into(),
-                argv: vec![bin.display().to_string(), "upgrade-all".into()],
-                needs_root: false,
-            });
+    let pipx_pkgs = selected_names("pipx");
+    if !pipx_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("pipx") {
+            if !held_names("pipx").is_empty() || pipx_pkgs.len() == 1 {
+                for p in &pipx_pkgs {
+                    steps.push(PlannedStep {
+                        provider: "pipx".into(),
+                        label: format!("pipx uygulaması (pipx upgrade {p})"),
+                        argv: vec![bin.display().to_string(), "upgrade".into(), p.clone()],
+                        needs_root: false,
+                        item_count: 1,
+                    });
+                }
+            } else {
+                steps.push(PlannedStep {
+                    provider: "pipx".into(),
+                    label: "pipx uygulamaları (pipx upgrade-all)".into(),
+                    argv: vec![bin.display().to_string(), "upgrade-all".into()],
+                    needs_root: false,
+                    item_count: pipx_pkgs.len(),
+                });
+            }
         }
-    }
 
-    if has_provider("brew") {
-        if let Some(bin) = find_user_tool("brew") {
+    let brew_pkgs = selected_names("brew");
+    if !brew_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("brew") {
+            let mut argv = vec![bin.display().to_string(), "upgrade".into()];
+            argv.extend(brew_pkgs.clone());
             steps.push(PlannedStep {
                 provider: "brew".into(),
-                label: "Homebrew paketleri (brew upgrade)".into(),
-                argv: vec![bin.display().to_string(), "upgrade".into()],
+                label: format!("Homebrew paketleri ({})", brew_pkgs.join(", ")),
+                argv,
                 needs_root: false,
+                item_count: brew_pkgs.len(),
             });
         }
-    }
 
-    if has_provider("mise") {
-        if let Some(bin) = find_user_tool("mise") {
+    if has_provider("mise")
+        && let Some(bin) = find_user_tool("mise") {
             steps.push(PlannedStep {
                 provider: "mise".into(),
                 label: "mise araçları (mise upgrade)".into(),
                 argv: vec![bin.display().to_string(), "upgrade".into(), "--yes".into()],
                 needs_root: false,
+                item_count: count_provider("mise"),
             });
         }
-    }
 
-    if has_provider("deno") {
-        if let Some(bin) = find_user_tool("deno") {
+    if has_provider("deno")
+        && let Some(bin) = find_user_tool("deno") {
             steps.push(PlannedStep {
                 provider: "deno".into(),
                 label: "Deno çalışma zamanı (deno upgrade)".into(),
                 argv: vec![bin.display().to_string(), "upgrade".into()],
                 needs_root: false,
+                item_count: count_provider("deno"),
             });
         }
-    }
 
-    if has_provider("yarn") {
-        if let Some(bin) = find_user_tool("yarn") {
-            steps.push(PlannedStep {
-                provider: "yarn".into(),
-                label: "Yarn global paketleri".into(),
-                argv: vec![bin.display().to_string(), "global".into(), "upgrade".into()],
-                needs_root: false,
-            });
-        }
-    }
-
-    if has_provider("composer") {
-        if let Some(bin) = find_user_tool("composer") {
+    if has_provider("composer")
+        && let Some(bin) = find_user_tool("composer") {
             steps.push(PlannedStep {
                 provider: "composer".into(),
                 label: "Composer global PHP araçları".into(),
                 argv: vec![bin.display().to_string(), "global".into(), "update".into(), "--no-interaction".into()],
                 needs_root: false,
+                item_count: count_provider("composer"),
             });
         }
-    }
 
-    if has_provider("gem") {
-        if let Some(bin) = find_user_tool("gem") {
+    let gem_pkgs = selected_names("gem");
+    if !gem_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("gem") {
+            let mut argv = vec![bin.display().to_string(), "update".into(), "--user-install".into(), "--no-document".into()];
+            argv.extend(gem_pkgs.clone());
             steps.push(PlannedStep {
                 provider: "gem".into(),
-                label: "RubyGems kullanıcı araçları".into(),
-                argv: vec![bin.display().to_string(), "update".into(), "--user-install".into(), "--no-document".into()],
+                label: format!("RubyGems kullanıcı araçları ({})", gem_pkgs.join(", ")),
+                argv,
                 needs_root: false,
+                item_count: gem_pkgs.len(),
             });
         }
-    }
-
-    if has_provider("nix") {
-        if let Some(bin) = find_user_tool("nix") {
-            steps.push(PlannedStep {
-                provider: "nix".into(),
-                label: "Nix kullanıcı profili (nix profile upgrade)".into(),
-                argv: vec![bin.display().to_string(), "profile".into(), "upgrade".into(), "--all".into()],
-                needs_root: false,
-            });
-        }
-    }
-
-    if has_provider("guix") {
-        if let Some(bin) = find_user_tool("guix") {
-            steps.push(PlannedStep {
-                provider: "guix".into(),
-                label: "GNU Guix profili (guix upgrade)".into(),
-                argv: vec![bin.display().to_string(), "upgrade".into()],
-                needs_root: false,
-            });
-        }
-    }
 
     // 6b. Google Antigravity CLI (`agy update`); desktop app updates run natively via `crate::antigravity`
     let agy_items = selected_names("antigravity");
-    if agy_items.iter().any(|n| n == "antigravity-cli") {
-        if let Some(agy_bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) {
+    if agy_items.iter().any(|n| n == "antigravity-cli")
+        && let Some(agy_bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) {
             steps.push(PlannedStep {
                 provider: "antigravity".into(),
                 label: "Google Antigravity CLI (agy update)".into(),
                 argv: vec![agy_bin.display().to_string(), "update".into()],
                 needs_root: false,
+                item_count: 1,
             });
         }
-    }
 
     // 6c. .NET global tools & Widevine CDM
     let dotnet_pkgs = selected_names("dotnet");
-    if !dotnet_pkgs.is_empty() {
-        if let Some(bin) = find_user_tool("dotnet") {
+    if !dotnet_pkgs.is_empty()
+        && let Some(bin) = find_user_tool("dotnet") {
             let mut argv = vec![bin.display().to_string(), "tool".into(), "update".into(), "-g".into()];
+            let cnt = dotnet_pkgs.len();
             argv.extend(dotnet_pkgs);
             steps.push(PlannedStep {
                 provider: "dotnet".into(),
                 label: ".NET global araçları".into(),
                 argv,
                 needs_root: false,
+                item_count: cnt,
             });
         }
-    }
 
-    if has_provider("widevine") {
-        if let Some(bin) = find_user_tool("helium-widevine-update").or_else(|| find_user_tool("widevine-installer")) {
+    if has_provider("widevine")
+        && let Some(bin) = find_user_tool("helium-widevine-update").or_else(|| find_user_tool("widevine-installer")) {
             steps.push(PlannedStep {
                 provider: "widevine".into(),
                 label: "Widevine CDM bileşeni".into(),
                 argv: vec![bin.display().to_string()],
                 needs_root: false,
+                item_count: count_provider("widevine"),
             });
         }
-    }
 
     // 7. Active & Installed Desktop Icon, Cursor, GTK/Shell Theme & Font Repositories (`hatter-update` / `git`)
     for theme_item in active.iter().filter(|i| i.provider == "desktop-themes") {
@@ -582,6 +515,7 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                             label: format!("Hatter İkon Ailesi ({})", &target_commit[..target_commit.len().min(8)]),
                             argv: vec![hbin.display().to_string(), "--install".into(), target_commit],
                             needs_root: false,
+                            item_count: 1,
                         });
                     }
                 }
@@ -598,6 +532,7 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                                 "--ff-only".into(),
                             ],
                             needs_root: false,
+                            item_count: 1,
                         });
                     }
                 }
@@ -605,8 +540,8 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                     // Executed natively by `theme_updater::apply_theme_archive_update` in `execute_updates_streaming`
                 }
             }
-        } else if let Some(dir_str) = theme_item.raw_name.strip_prefix("git:") {
-            if let Some(git) = find_user_tool("git") {
+        } else if let Some(dir_str) = theme_item.raw_name.strip_prefix("git:")
+            && let Some(git) = find_user_tool("git") {
                 steps.push(PlannedStep {
                     provider: "desktop-themes".into(),
                     label: format!("Masaüstü teması/ikon paketi ({})", theme_item.display_name),
@@ -618,9 +553,9 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                         "--ff-only".into(),
                     ],
                     needs_root: false,
+                    item_count: 1,
                 });
             }
-        }
     }
 
     steps
@@ -652,6 +587,37 @@ pub fn run_argv_streaming<F>(
 ) -> std::io::Result<(ExitStatus, String)>
 where
     F: FnMut(&str, &str),
+{
+    run_argv_streaming_cancellable(provider, argv, use_inhibit, None, raw_log, on_chunk)
+}
+
+pub fn run_argv_streaming_cancellable<F>(
+    provider: &str,
+    argv: &[String],
+    use_inhibit: bool,
+    cancel: Option<&CancelFlag>,
+    raw_log: &mut RawLogRun,
+    on_chunk: &mut F,
+) -> std::io::Result<(ExitStatus, String)>
+where
+    F: FnMut(&str, &str),
+{
+    run_argv_streaming_sink(provider, argv, use_inhibit, cancel, |stream_name, bytes| {
+        let _ = raw_log.append_raw(provider, stream_name, "chunk", bytes);
+        let text = String::from_utf8_lossy(bytes);
+        on_chunk(provider, &text);
+    })
+}
+
+fn run_argv_streaming_sink<L>(
+    _provider: &str,
+    argv: &[String],
+    use_inhibit: bool,
+    cancel: Option<&CancelFlag>,
+    mut on_bytes: L,
+) -> std::io::Result<(ExitStatus, String)>
+where
+    L: FnMut(&str, &[u8]),
 {
     let (prog, args) = if use_inhibit {
         wrap_with_inhibit(argv)
@@ -703,13 +669,42 @@ where
     drop(tx);
 
     let mut combined_text = String::new();
-    while let Ok((stream_name, bytes)) = rx.recv() {
-        let _ = raw_log.append_raw(provider, stream_name, "chunk", &bytes);
-        let text = String::from_utf8_lossy(&bytes);
-        if combined_text.len() < 128 * 1024 {
-            combined_text.push_str(&text);
+    let mut terminated_for_cancel = false;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok((stream_name, bytes)) => {
+                on_bytes(stream_name, &bytes);
+                let text = String::from_utf8_lossy(&bytes);
+                combined_text.push_str(&text);
+                if combined_text.len() > 128 * 1024 {
+                    let mut drop_n = combined_text.len() - 96 * 1024;
+                    while drop_n < combined_text.len() && !combined_text.is_char_boundary(drop_n) {
+                        drop_n += 1;
+                    }
+                    combined_text.drain(..drop_n);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !terminated_for_cancel && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    terminated_for_cancel = true;
+                    let pid = child.id() as libc::pid_t;
+                    if pid > 0 {
+                        unsafe {
+                            libc::kill(pid, libc::SIGTERM);
+                        }
+                    }
+                    for _ in 0..20 {
+                        if let Ok(Some(_)) = child.try_wait() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    let _ = child.kill();
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        on_chunk(provider, &text);
     }
 
     if let Some(h) = out_handle {
@@ -720,7 +715,34 @@ where
     }
 
     let status = child.wait()?;
+    // If systemd-inhibit failed to acquire inhibitor (e.g. container/headless), retry directly without inhibit
+    if !terminated_for_cancel
+        && use_inhibit
+        && !status.success()
+        && combined_text.to_ascii_lowercase().contains("inhibit")
+    {
+        return run_argv_streaming_sink(_provider, argv, false, cancel, on_bytes);
+    }
     Ok((status, combined_text))
+}
+
+fn is_primary_os_provider(p: &str) -> bool {
+    p == "pacman"
+}
+
+fn is_aur_provider(p: &str) -> bool {
+    matches!(p, "paru" | "yay" | "pikaur")
+}
+
+fn is_valid_gnome_ext_uuid(uuid: &str) -> bool {
+    !uuid.is_empty()
+        && !uuid.contains('/')
+        && !uuid.contains('\\')
+        && !uuid.contains("..")
+        && !uuid.contains('\0')
+        && uuid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_'))
 }
 
 /// Executes all planned steps sequentially with:
@@ -728,15 +750,75 @@ where
 /// - Stale vs. live package lock handling,
 /// - Concurrent 4 KiB streaming,
 /// - Automated failure root-cause analysis + bounded safe self-healing retry,
+/// - Smart OS/AUR isolation & independent provider continuation,
 /// - Post-update `/boot` kernel/initramfs verification.
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn partition_execution_steps(
+    steps: &[PlannedStep],
+) -> (Vec<&PlannedStep>, Vec<&PlannedStep>, Vec<&PlannedStep>) {
+    let mut root_steps = Vec::new();
+    let mut aur_steps = Vec::new();
+    let mut user_steps = Vec::new();
+    for s in steps {
+        if is_aur_provider(&s.provider) {
+            aur_steps.push(s);
+        } else if s.needs_root {
+            root_steps.push(s);
+        } else {
+            user_steps.push(s);
+        }
+    }
+    (root_steps, aur_steps, user_steps)
+}
+
+fn extract_bundled_step_slice(combined: &str, idx: usize) -> &str {
+    let start_marker = format!("__REFIT_STEP_START:{idx}__");
+    let end_prefix = format!("__REFIT_STEP_END:{idx}:");
+    let start = combined
+        .find(&start_marker)
+        .map(|p| p + start_marker.len())
+        .unwrap_or(0);
+    let end = combined[start..]
+        .find(&end_prefix)
+        .map(|rel| start + rel)
+        .unwrap_or(combined.len());
+    &combined[start..end]
+}
+
+fn parse_bundled_step_rc(combined: &str, idx: usize) -> Option<i32> {
+    let prefix = format!("__REFIT_STEP_END:{idx}:");
+    let pos = combined.find(&prefix)?;
+    let rest = &combined[pos + prefix.len()..];
+    let end = rest.find("__")?;
+    rest[..end].trim().parse::<i32>().ok()
+}
+
 pub fn execute_updates_streaming<F>(
     mode: &str,
     items: &[UpdateItem],
     non_interactive: bool,
-    mut on_line: F,
+    on_line: F,
 ) -> std::io::Result<RunManifest>
 where
-    F: FnMut(&str, &str),
+    F: FnMut(&str, &str) + Send,
+{
+    execute_updates_with_control(mode, items, non_interactive, None, on_line, |_| {})
+}
+
+pub fn execute_updates_with_control<F, P>(
+    mode: &str,
+    items: &[UpdateItem],
+    non_interactive: bool,
+    cancel: Option<CancelFlag>,
+    mut on_line: F,
+    mut on_progress: P,
+) -> std::io::Result<RunManifest>
+where
+    F: FnMut(&str, &str) + Send,
+    P: FnMut(UpdateProgressEvent) + Send,
 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -764,11 +846,10 @@ where
                 "-f".to_string(),
                 "/var/lib/pacman/db.lck".to_string(),
             ];
-            if let Ok((st, _)) = run_argv_streaming("refit", &rm_argv, false, &mut raw_log, &mut on_line) {
-                if st.success() {
+            if let Ok((st, _)) = run_argv_streaming("refit", &rm_argv, false, &mut raw_log, &mut on_line)
+                && st.success() {
                     self_healed_count += 1;
                 }
-            }
         }
 
         let remaining_locks = detect_active_locks();
@@ -806,11 +887,44 @@ where
         .map(|i| i.raw_name.clone())
         .collect();
 
+    let active_item_count = items.iter().filter(|i| !i.held).count();
     if steps.is_empty() && archive_theme_ops.is_empty() && !run_antigravity_app && gnome_ext_uuids.is_empty() {
+        if active_item_count > 0 {
+            let missing_provs: Vec<String> = {
+                let mut v: Vec<String> = items.iter().filter(|i| !i.held).map(|i| i.provider.clone()).collect();
+                v.sort();
+                v.dedup();
+                v
+            };
+            let msg = format!(
+                "[refit] Seçili güncellemeler için çalıştırılabilir araç bulunamadı: {}\n",
+                missing_provs.join(", ")
+            );
+            raw_log.append_raw("refit", "error", "unexecutable", msg.as_bytes())?;
+            on_line("refit", &msg);
+            let mut manifest = raw_log.finish(mode, "failed", 0, check_reboot_required(), missing_provs.clone())?;
+            manifest.failed_count = active_item_count;
+            manifest.failed_providers = missing_provs.clone();
+            manifest.diagnostics.push(DiagnosticFinding {
+                kind: FailureKind::UnexecutableStep,
+                title: "Çalıştırılabilir Güncelleme Aracı Bulunamadı".into(),
+                explanation: format!(
+                    "Seçili sağlayıcılar ({}) için gerekli komut veya yürütücü bulunamadı; hiçbir paket güncellenmedi.",
+                    missing_provs.join(", ")
+                ),
+                auto_fix_argv: None,
+                retry_backoff_ms: None,
+            });
+            let _ = write_manifest(&run_dir, &manifest);
+            if let Ok(store) = RefitStore::open(&RefitStore::default_db_path()) {
+                let _ = store.save_run(&manifest);
+            }
+            return Ok(manifest);
+        }
         let msg = "[refit] Uygulanacak güncelleme adımı bulunamadı.\n";
         raw_log.append_raw("refit", "info", "empty", msg.as_bytes())?;
         on_line("refit", msg);
-        return raw_log.finish(mode, "success", 0, check_reboot_required(), vec![]);
+        return raw_log.finish(mode, "already_up_to_date", 0, check_reboot_required(), vec![]);
     }
 
     // 1. Capture pre-update checkpoint BEFORE mutating anything on the system
@@ -840,38 +954,84 @@ where
     };
 
     let mut providers_ran = Vec::new();
+    let mut failed_providers = Vec::new();
     let mut had_error = false;
-    let mut succeeded_steps = 0usize;
+    let mut os_system_failed = false;
+    let mut cancelled = false;
+    let mut succeeded_items = 0usize;
+    let mut failed_items = 0usize;
+    let mut skipped_items = 0usize;
 
     let total_units = steps.len() + archive_theme_ops.len() + usize::from(run_antigravity_app) + gnome_ext_uuids.len();
+    let theme_backups_dir = default_checkpoints_dir().join(format!("themes-{run_id}"));
+    let pkexec_path = resolve_pkexec_path();
+    let (root_steps, aur_steps, user_steps) = partition_execution_steps(&steps);
+    let mut completed_units = 0usize;
 
-    // 2. Execute each CLI step with live 4 KiB streaming + automated diagnostics & safe self-healing
-    for (idx, step) in steps.iter().enumerate() {
-        providers_ran.push(step.provider.clone());
-        let banner = format!("\n=== [{}/{}] {} ===\n", idx + 1, total_units, step.label);
+    #[allow(clippy::too_many_arguments)]
+    fn run_cli_step_seq<F: FnMut(&str, &str), P: FnMut(UpdateProgressEvent)>(
+        step: &PlannedStep,
+        cancel: Option<&CancelFlag>,
+        pkexec_path: &str,
+        raw_log: &mut RawLogRun,
+        on_line: &mut F,
+        on_progress: &mut P,
+        diagnostics: &mut Vec<DiagnosticFinding>,
+        providers_ran: &mut Vec<String>,
+        failed_providers: &mut Vec<String>,
+        succeeded_items: &mut usize,
+        failed_items: &mut usize,
+        skipped_items: &mut usize,
+        had_error: &mut bool,
+        os_system_failed: &mut bool,
+        cancelled: &mut bool,
+        self_healed_count: &mut usize,
+        completed_units: &mut usize,
+        total_units: usize,
+    ) -> std::io::Result<()> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            *cancelled = true;
+            *skipped_items += step.item_count;
+            let cmsg = format!("\n[refit] İptal isteği üzerine {} adımı atlandı.\n", step.provider);
+            let _ = raw_log.append_raw("refit", "warn", "cancelled", cmsg.as_bytes());
+            on_line("refit", &cmsg);
+            return Ok(());
+        }
+        *completed_units += 1;
+        let cur_unit = *completed_units;
+        let frac = 0.15 + (0.75 * ((cur_unit - 1) as f64 / total_units.max(1) as f64));
+        on_progress(UpdateProgressEvent {
+            phase: "applying".into(),
+            provider: step.provider.clone(),
+            step_index: cur_unit,
+            total_steps: total_units,
+            fraction: frac,
+        });
+        if !providers_ran.contains(&step.provider) {
+            providers_ran.push(step.provider.clone());
+        }
+        let banner = format!("\n=== [{cur_unit}/{total_units}] {} ===\n", step.label);
         raw_log.append_raw(&step.provider, "info", "step_start", banner.as_bytes())?;
         on_line(&step.provider, &banner);
 
-        match run_argv_streaming(&step.provider, &step.argv, true, &mut raw_log, &mut on_line) {
+        match run_argv_streaming_cancellable(&step.provider, &step.argv, true, cancel, raw_log, on_line) {
             Ok((status, output)) if status.success() => {
                 let _ = output;
-                succeeded_steps += 1;
+                *succeeded_items += step.item_count;
                 let ok_msg = format!("\n[{}] Tamamlandı (çıkış: 0)\n", step.provider);
                 let _ = raw_log.append_raw(&step.provider, "info", "step_ok", ok_msg.as_bytes());
                 on_line(&step.provider, &ok_msg);
             }
             Ok((status, output)) => {
-                let priv_cmd = resolve_pkexec_path();
-                let finding = analyze_step_failure(&step.provider, status.code(), &output, &priv_cmd);
-                let diag_msg = format!(
-                    "\n[tanı · {}] {}: {}\n",
-                    step.provider, finding.title, finding.explanation
-                );
+                let finding = analyze_step_failure(&step.provider, status.code(), &output, pkexec_path);
+                let diag_msg = format!("\n[tanı · {}] {}: {}\n", step.provider, finding.title, finding.explanation);
                 let _ = raw_log.append_raw(&step.provider, "warn", "diagnostic", diag_msg.as_bytes());
                 on_line(&step.provider, &diag_msg);
 
                 let mut recovered = false;
-                if finding.auto_fix_argv.is_some() || finding.retry_backoff_ms.is_some() {
+                if !cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+                    && (finding.auto_fix_argv.is_some() || finding.retry_backoff_ms.is_some())
+                {
                     if let Some(ms) = finding.retry_backoff_ms {
                         std::thread::sleep(Duration::from_millis(ms));
                     }
@@ -884,11 +1044,10 @@ where
                         );
                         let _ = raw_log.append_raw(&step.provider, "info", "self_heal_start", heal_hdr.as_bytes());
                         on_line(&step.provider, &heal_hdr);
-                        fix_ok = run_argv_streaming(&step.provider, fix_argv, false, &mut raw_log, &mut on_line)
+                        fix_ok = run_argv_streaming_cancellable(&step.provider, fix_argv, false, cancel, raw_log, on_line)
                             .map(|(s, _)| s.success())
                             .unwrap_or(false);
                     }
-
                     if fix_ok {
                         let retry_hdr = format!(
                             "[öz-iyileştirme · {}] Onarım sonrası adım yeniden deneniyor…\n",
@@ -896,194 +1055,770 @@ where
                         );
                         let _ = raw_log.append_raw(&step.provider, "info", "self_heal_retry", retry_hdr.as_bytes());
                         on_line(&step.provider, &retry_hdr);
-                        if let Ok((retry_status, _)) =
-                            run_argv_streaming(&step.provider, &step.argv, true, &mut raw_log, &mut on_line)
-                        {
+                        if let Ok((retry_status, retry_out)) = run_argv_streaming_cancellable(
+                            &step.provider,
+                            &step.argv,
+                            true,
+                            cancel,
+                            raw_log,
+                            on_line,
+                        ) {
                             if retry_status.success() {
                                 recovered = true;
-                                self_healed_count += 1;
-                                succeeded_steps += 1;
-                                let ok_msg = format!(
-                                    "\n[{}] Otomatik onarım ile başarıyla tamamlandı!\n",
-                                    step.provider
-                                );
+                                *self_healed_count += 1;
+                                *succeeded_items += step.item_count;
+                                let ok_msg = format!("\n[{}] Otomatik onarım ile başarıyla tamamlandı!\n", step.provider);
                                 let _ = raw_log.append_raw(&step.provider, "info", "self_heal_ok", ok_msg.as_bytes());
                                 on_line(&step.provider, &ok_msg);
+                            } else {
+                                diagnostics.push(analyze_step_failure(
+                                    &step.provider,
+                                    retry_status.code(),
+                                    &retry_out,
+                                    pkexec_path,
+                                ));
                             }
                         }
                     }
                 }
-
                 diagnostics.push(finding);
-
                 if !recovered {
-                    had_error = true;
-                    let err_msg = format!(
-                        "[{}] Hata ile sonlandı (çıkış: {:?})\n",
-                        step.provider,
-                        status.code()
-                    );
+                    *had_error = true;
+                    *failed_items += step.item_count;
+                    if !failed_providers.contains(&step.provider) {
+                        failed_providers.push(step.provider.clone());
+                    }
+                    if is_primary_os_provider(&step.provider) {
+                        *os_system_failed = true;
+                    }
+                    let err_msg = format!("[{}] Hata ile sonlandı (çıkış: {:?})\n", step.provider, status.code());
                     let _ = raw_log.append_raw(&step.provider, "error", "step_fail", err_msg.as_bytes());
                     on_line(&step.provider, &err_msg);
-                    if step.needs_root {
-                        break;
-                    }
                 }
             }
             Err(e) => {
-                had_error = true;
+                *had_error = true;
+                *failed_items += step.item_count;
+                if !failed_providers.contains(&step.provider) {
+                    failed_providers.push(step.provider.clone());
+                }
+                if is_primary_os_provider(&step.provider) {
+                    *os_system_failed = true;
+                }
                 let err_msg = format!("[{}] Başlatılamadı: {e}\n", step.provider);
                 let _ = raw_log.append_raw(&step.provider, "error", "spawn_fail", err_msg.as_bytes());
                 on_line(&step.provider, &err_msg);
+                diagnostics.push(DiagnosticFinding {
+                    kind: FailureKind::UnexecutableStep,
+                    title: format!("{} Başlatılamadı", step.provider),
+                    explanation: e.to_string(),
+                    auto_fix_argv: None,
+                    retry_backoff_ms: None,
+                });
             }
         }
+        Ok(())
     }
 
-    // 2b. Execute Native Rust Icon / Cursor / GTK Archive Updates (preserving custom Xcursor sizes + rollback backups!)
-    let theme_backups_dir = default_checkpoints_dir().join(format!("themes-{run_id}"));
-    for (aidx, op) in archive_theme_ops.iter().enumerate() {
-        if let crate::themes::ThemeUpdateOp::ArchiveInstall {
-            theme_name,
-            target_dir,
-            download_url,
-            source_repo_url,
-            new_version,
-            new_commit,
-        } = op
-        {
-            if !providers_ran.iter().any(|p| p == "desktop-themes") {
-                providers_ran.push("desktop-themes".into());
+    // 2a. Lane 1: Root steps (bundled into ONE `pkexec` prompt when multiple root steps share `pkexec`)
+    let can_bundle_root = root_steps.len() > 1
+        && root_steps
+            .iter()
+            .all(|s| s.argv.first().map(String::as_str) == Some(pkexec_path.as_str()) && s.argv.len() > 1);
+    if can_bundle_root {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            for step in &root_steps {
+                skipped_items += step.item_count;
             }
-            let banner = format!(
-                "\n=== [{}/{}] İkon / İmleç / Tema Paketi: {} → {} ===\n",
-                steps.len() + aidx + 1,
-                total_units,
-                theme_name,
-                new_version
-            );
-            let _ = raw_log.append_raw("desktop-themes", "info", "theme_start", banner.as_bytes());
-            on_line("desktop-themes", &banner);
-
-            let res = crate::theme_updater::apply_theme_archive_update(
-                theme_name,
-                Path::new(target_dir),
-                download_url,
-                source_repo_url,
-                new_version,
-                new_commit.as_deref(),
-                &theme_backups_dir,
-                |msg| {
-                    let _ = raw_log.append_raw("desktop-themes", "stdout", "theme_step", msg.as_bytes());
-                    on_line("desktop-themes", msg);
-                },
-            );
-
-            match res {
-                Ok(()) => {
-                    succeeded_steps += 1;
-                }
-                Err(e) => {
-                    had_error = true;
-                    let emsg = format!("[desktop-themes] `{theme_name}` güncellenemedi: {e}\n");
-                    let _ = raw_log.append_raw("desktop-themes", "error", "theme_fail", emsg.as_bytes());
-                    on_line("desktop-themes", &emsg);
-                }
+        } else {
+            let script_path = run_dir.join("root-bundle.sh");
+            let mut script = String::from("#!/usr/bin/env bash\nset -u\n");
+            for (bidx, step) in root_steps.iter().enumerate() {
+                let cmd_str = step.argv[1..]
+                    .iter()
+                    .map(|a| shell_single_quote(a))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                script.push_str(&format!(
+                    "printf '\\n__REFIT_STEP_START:{bidx}__\\n'\n{cmd_str}\nrc=$?\nprintf '\\n__REFIT_STEP_END:{bidx}:%d__\\n' \"$rc\"\n"
+                ));
             }
-        }
-    }
-
-    // 2c. Execute Native Rust Google Antigravity 2.0 Desktop App Update (universal Linux, SHA-512 verified, atomic)
-    if run_antigravity_app {
-        if !providers_ran.iter().any(|p| p == "antigravity") {
-            providers_ran.push("antigravity".into());
-        }
-        let banner = format!(
-            "\n=== [{}/{}] Google Antigravity 2.0 Masaüstü Uygulaması ===\n",
-            steps.len() + archive_theme_ops.len() + 1,
-            total_units
-        );
-        let _ = raw_log.append_raw("antigravity", "info", "antigravity_start", banner.as_bytes());
-        on_line("antigravity", &banner);
-
-        match crate::antigravity::apply_antigravity_app_update(|msg| {
-            let _ = raw_log.append_raw("antigravity", "stdout", "antigravity_step", msg.as_bytes());
-            on_line("antigravity", msg);
-        }) {
-            Ok(()) => {
-                succeeded_steps += 1;
-            }
-            Err(e) => {
-                had_error = true;
-                let emsg = format!("[antigravity] Güncelleme başarısız: {e}\n");
-                let _ = raw_log.append_raw("antigravity", "error", "antigravity_fail", emsg.as_bytes());
-                on_line("antigravity", &emsg);
-            }
-        }
-    }
-
-    // 2d. Execute GNOME Shell Extension Updates (`extensions.gnome.org` -> `gnome-extensions install --force`)
-    if !gnome_ext_uuids.is_empty() {
-        if !providers_ran.iter().any(|p| p == "gnome-extensions") {
-            providers_ran.push("gnome-extensions".into());
-        }
-        let curl_bin = find_in_path("curl");
-        let ge_bin = find_in_path("gnome-extensions");
-        let shell_ver = find_in_path("gnome-shell")
-            .and_then(|b| Command::new(b).arg("--version").output().ok())
-            .filter(|o| o.status.success())
-            .and_then(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .split_whitespace()
-                    .last()
-                    .map(|s| s.split('.').next().unwrap_or(s).to_string())
-            })
-            .unwrap_or_else(|| "49".to_string());
-
-        for uuid in &gnome_ext_uuids {
-            let banner = format!("\n=== [GNOME Uzantısı] {uuid} güncelleniyor… ===\n");
-            let _ = raw_log.append_raw("gnome-extensions", "info", "ext_start", banner.as_bytes());
-            on_line("gnome-extensions", &banner);
-            match (curl_bin.as_ref(), ge_bin.as_ref()) {
-                (Some(curl), Some(ge)) => {
-                    let zip_path = std::env::temp_dir().join(format!("refit-ext-{uuid}-{}.zip", std::process::id()));
-                    let dl_url = format!(
-                        "https://extensions.gnome.org/download-extension/{uuid}.shell-extension.zip?shell_version={shell_ver}"
-                    );
-                    let dl_ok = Command::new(curl)
-                        .args(["-fSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "20", "-o"])
-                        .arg(&zip_path)
-                        .arg(&dl_url)
-                        .stdin(Stdio::null())
-                        .status()
-                        .is_ok_and(|s| s.success());
-                    if dl_ok {
-                        let inst_ok = Command::new(ge)
-                            .args(["install", "--force"])
-                            .arg(&zip_path)
-                            .stdin(Stdio::null())
-                            .status()
-                            .is_ok_and(|s| s.success());
-                        let _ = fs::remove_file(&zip_path);
-                        if inst_ok {
-                            succeeded_steps += 1;
-                            let ok_msg = format!("[gnome-extensions] {uuid} güncellendi.\n");
-                            on_line("gnome-extensions", &ok_msg);
-                        } else {
-                            had_error = true;
-                            on_line("gnome-extensions", &format!("[gnome-extensions] {uuid} kurulumu başarısız.\n"));
-                        }
-                    } else {
-                        let _ = fs::remove_file(&zip_path);
-                        had_error = true;
-                        on_line("gnome-extensions", &format!("[gnome-extensions] {uuid} indirilemedi.\n"));
+            if let Ok(()) = fs::write(&script_path, &script) {
+                let _ = fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700));
+                completed_units += 1;
+                on_progress(UpdateProgressEvent {
+                    phase: "applying".into(),
+                    provider: root_steps[0].provider.clone(),
+                    step_index: completed_units,
+                    total_steps: total_units,
+                    fraction: 0.15 + (0.75 * ((completed_units - 1) as f64 / total_units.max(1) as f64)),
+                });
+                let labels: Vec<&str> = root_steps.iter().map(|s| s.provider.as_str()).collect();
+                let banner = format!("\n=== [{completed_units}/{total_units}] Tek Yetki Oturumu ({}) ===\n", labels.join(" + "));
+                raw_log.append_raw("refit", "info", "root_bundle_start", banner.as_bytes())?;
+                on_line("refit", &banner);
+                for s in &root_steps {
+                    if !providers_ran.contains(&s.provider) {
+                        providers_ran.push(s.provider.clone());
                     }
                 }
-                _ => {
-                    had_error = true;
-                    on_line("gnome-extensions", "[gnome-extensions] curl veya gnome-extensions bulunamadı.\n");
+                let bash_bin = resolve_sys_bin("bash", "/bin/bash");
+                let bundle_argv = vec![
+                    pkexec_path.clone(),
+                    bash_bin,
+                    script_path.display().to_string(),
+                ];
+                let bundle_res = run_argv_streaming_cancellable(
+                    "refit",
+                    &bundle_argv,
+                    true,
+                    cancel.as_ref(),
+                    &mut raw_log,
+                    &mut on_line,
+                );
+                let _ = fs::remove_file(&script_path);
+                completed_units += root_steps.len().saturating_sub(1);
+
+                match bundle_res {
+                    Ok((status, combined)) => {
+                        for (bidx, step) in root_steps.iter().enumerate() {
+                            let rc = parse_bundled_step_rc(&combined, bidx).or_else(|| status.code());
+                            if rc == Some(0) {
+                                succeeded_items += step.item_count;
+                                let ok_msg = format!("\n[{}] Tamamlandı (çıkış: 0)\n", step.provider);
+                                let _ = raw_log.append_raw(&step.provider, "info", "step_ok", ok_msg.as_bytes());
+                                on_line(&step.provider, &ok_msg);
+                            } else {
+                                let step_out = extract_bundled_step_slice(&combined, bidx);
+                                let finding = analyze_step_failure(&step.provider, rc, step_out, &pkexec_path);
+                                let diag_msg = format!("\n[tanı · {}] {}: {}\n", step.provider, finding.title, finding.explanation);
+                                let _ = raw_log.append_raw(&step.provider, "warn", "diagnostic", diag_msg.as_bytes());
+                                on_line(&step.provider, &diag_msg);
+
+                                let mut recovered = false;
+                                if !cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+                                    && (finding.auto_fix_argv.is_some() || finding.retry_backoff_ms.is_some())
+                                {
+                                    if let Some(ms) = finding.retry_backoff_ms {
+                                        std::thread::sleep(Duration::from_millis(ms));
+                                    }
+                                    let fix_ok = if let Some(ref fix_argv) = finding.auto_fix_argv {
+                                        run_argv_streaming_cancellable(&step.provider, fix_argv, false, cancel.as_ref(), &mut raw_log, &mut on_line)
+                                            .map(|(s, _)| s.success())
+                                            .unwrap_or(false)
+                                    } else {
+                                        true
+                                    };
+                                    if fix_ok
+                                        && let Ok((rs, _)) = run_argv_streaming_cancellable(&step.provider, &step.argv, true, cancel.as_ref(), &mut raw_log, &mut on_line)
+                                            && rs.success() {
+                                                recovered = true;
+                                                self_healed_count += 1;
+                                                succeeded_items += step.item_count;
+                                            }
+                                }
+                                diagnostics.push(finding);
+                                if !recovered {
+                                    had_error = true;
+                                    failed_items += step.item_count;
+                                    if !failed_providers.contains(&step.provider) {
+                                        failed_providers.push(step.provider.clone());
+                                    }
+                                    if is_primary_os_provider(&step.provider) {
+                                        os_system_failed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        had_error = true;
+                        for step in &root_steps {
+                            failed_items += step.item_count;
+                            if !failed_providers.contains(&step.provider) {
+                                failed_providers.push(step.provider.clone());
+                            }
+                            if is_primary_os_provider(&step.provider) {
+                                os_system_failed = true;
+                            }
+                        }
+                        let err_msg = format!("[refit] Kök yetki oturumu başlatılamadı: {e}\n");
+                        let _ = raw_log.append_raw("refit", "error", "spawn_fail", err_msg.as_bytes());
+                        on_line("refit", &err_msg);
+                    }
                 }
             }
         }
+    } else {
+        for step in &root_steps {
+            run_cli_step_seq(
+                step,
+                cancel.as_ref(),
+                &pkexec_path,
+                &mut raw_log,
+                &mut on_line,
+                &mut on_progress,
+                &mut diagnostics,
+                &mut providers_ran,
+                &mut failed_providers,
+                &mut succeeded_items,
+                &mut failed_items,
+                &mut skipped_items,
+                &mut had_error,
+                &mut os_system_failed,
+                &mut cancelled,
+                &mut self_healed_count,
+                &mut completed_units,
+                total_units,
+            )?;
+        }
+    }
+
+    // 2b. AUR Lane: sequential after Lane 1, skipped if primary OS update failed
+    for step in &aur_steps {
+        if os_system_failed {
+            skipped_items += step.item_count;
+            let skip_msg = format!(
+                "\n[{}] Sistem paketi güncellemesi başarısız olduğu için kısmi yükseltmeyi önlemek adına AUR adımı atlandı.\n",
+                step.provider
+            );
+            let _ = raw_log.append_raw(&step.provider, "warn", "skipped_after_os_fail", skip_msg.as_bytes());
+            on_line(&step.provider, &skip_msg);
+            continue;
+        }
+        run_cli_step_seq(
+            step,
+            cancel.as_ref(),
+            &pkexec_path,
+            &mut raw_log,
+            &mut on_line,
+            &mut on_progress,
+            &mut diagnostics,
+            &mut providers_ran,
+            &mut failed_providers,
+            &mut succeeded_items,
+            &mut failed_items,
+            &mut skipped_items,
+            &mut had_error,
+            &mut os_system_failed,
+            &mut cancelled,
+            &mut self_healed_count,
+            &mut completed_units,
+            total_units,
+        )?;
+    }
+
+    // 2c. System-owned Antigravity Desktop App (if requires_root, keep sequential so it doesn't race Lane 2 Polkit)
+    let antigravity_needs_root = run_antigravity_app
+        && matches!(
+            crate::antigravity::detect_antigravity_app(),
+            Some(crate::antigravity::AntigravityInstall::Directory { requires_root: true, .. })
+        );
+    if run_antigravity_app && antigravity_needs_root {
+        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            skipped_items += 1;
+        } else {
+            completed_units += 1;
+            on_progress(UpdateProgressEvent {
+                phase: "applying".into(),
+                provider: "antigravity".into(),
+                step_index: completed_units,
+                total_steps: total_units,
+                fraction: 0.15 + (0.75 * ((completed_units - 1) as f64 / total_units.max(1) as f64)),
+            });
+            if !providers_ran.iter().any(|p| p == "antigravity") {
+                providers_ran.push("antigravity".into());
+            }
+            let banner = format!("\n=== [{completed_units}/{total_units}] Google Antigravity 2.0 Masaüstü Uygulaması ===\n");
+            let _ = raw_log.append_raw("antigravity", "info", "antigravity_start", banner.as_bytes());
+            on_line("antigravity", &banner);
+            match crate::antigravity::apply_antigravity_app_update(|msg| {
+                let _ = raw_log.append_raw("antigravity", "stdout", "antigravity_step", msg.as_bytes());
+                on_line("antigravity", msg);
+            }) {
+                Ok(()) => succeeded_items += 1,
+                Err(e) => {
+                    had_error = true;
+                    failed_items += 1;
+                    if !failed_providers.iter().any(|p| p == "antigravity") {
+                        failed_providers.push("antigravity".into());
+                    }
+                    let emsg = format!("[antigravity] Güncelleme başarısız: {e}\n");
+                    let _ = raw_log.append_raw("antigravity", "error", "antigravity_fail", emsg.as_bytes());
+                    on_line("antigravity", &emsg);
+                    diagnostics.push(DiagnosticFinding {
+                        kind: FailureKind::Unknown,
+                        title: "Antigravity Uygulama Güncelleme Hatası".into(),
+                        explanation: e.to_string(),
+                        auto_fix_argv: None,
+                        retry_backoff_ms: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2d. Lane 2: Independent user-level ecosystems run concurrently (max 4 workers)
+    enum Lane2Task<'a> {
+        CliStep(&'a PlannedStep),
+        ThemeArchive(&'a crate::themes::ThemeUpdateOp),
+        AntigravityUserApp,
+        GnomeExt(String),
+    }
+
+    let mut lane2_tasks: VecDeque<Lane2Task<'_>> = VecDeque::new();
+    for step in &user_steps {
+        lane2_tasks.push_back(Lane2Task::CliStep(step));
+    }
+    for op in &archive_theme_ops {
+        lane2_tasks.push_back(Lane2Task::ThemeArchive(op));
+    }
+    if run_antigravity_app && !antigravity_needs_root {
+        lane2_tasks.push_back(Lane2Task::AntigravityUserApp);
+    }
+    for uuid in &gnome_ext_uuids {
+        lane2_tasks.push_back(Lane2Task::GnomeExt(uuid.clone()));
+    }
+
+    if !lane2_tasks.is_empty() {
+        struct ExecSink<'a, F, P> {
+            raw_log: &'a mut RawLogRun,
+            on_line: &'a mut F,
+            on_progress: &'a mut P,
+            diagnostics: &'a mut Vec<DiagnosticFinding>,
+            providers_ran: &'a mut Vec<String>,
+            failed_providers: &'a mut Vec<String>,
+            succeeded_items: &'a mut usize,
+            failed_items: &'a mut usize,
+            skipped_items: &'a mut usize,
+            had_error: &'a mut bool,
+            cancelled: &'a mut bool,
+            self_healed_count: &'a mut usize,
+            completed_units: &'a mut usize,
+            total_units: usize,
+        }
+
+        let worker_count = lane2_tasks.len().clamp(1, 4);
+        let queue_mutex = Mutex::new(lane2_tasks);
+        let sink_mutex = Mutex::new(ExecSink {
+            raw_log: &mut raw_log,
+            on_line: &mut on_line,
+            on_progress: &mut on_progress,
+            diagnostics: &mut diagnostics,
+            providers_ran: &mut providers_ran,
+            failed_providers: &mut failed_providers,
+            succeeded_items: &mut succeeded_items,
+            failed_items: &mut failed_items,
+            skipped_items: &mut skipped_items,
+            had_error: &mut had_error,
+            cancelled: &mut cancelled,
+            self_healed_count: &mut self_healed_count,
+            completed_units: &mut completed_units,
+            total_units,
+        });
+        let cancel_ref = cancel.as_ref();
+        let pkexec_ref = &pkexec_path;
+        let backups_ref = &theme_backups_dir;
+        let curl_bin = find_in_path("curl");
+        let ge_bin = find_in_path("gnome-extensions");
+        let shell_ver = crate::util::detect_gnome_shell_major();
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| loop {
+                    let next_task = queue_mutex.lock().unwrap().pop_front();
+                    let Some(task) = next_task else {
+                        break;
+                    };
+                    if cancel_ref.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        let mut s = sink_mutex.lock().unwrap();
+                        *s.cancelled = true;
+                        match task {
+                            Lane2Task::CliStep(st) => *s.skipped_items += st.item_count,
+                            _ => *s.skipped_items += 1,
+                        }
+                        continue;
+                    }
+
+                    match task {
+                        Lane2Task::CliStep(step) => {
+                            {
+                                let mut s = sink_mutex.lock().unwrap();
+                                *s.completed_units += 1;
+                                let idx = *s.completed_units;
+                                let tot_units = s.total_units;
+                                let tot = tot_units.max(1);
+                                (s.on_progress)(UpdateProgressEvent {
+                                    phase: "applying".into(),
+                                    provider: step.provider.clone(),
+                                    step_index: idx,
+                                    total_steps: tot_units,
+                                    fraction: 0.15 + (0.75 * ((idx - 1) as f64 / tot as f64)),
+                                });
+                                if !s.providers_ran.contains(&step.provider) {
+                                    s.providers_ran.push(step.provider.clone());
+                                }
+                                let banner = format!("\n=== [{idx}/{tot_units}] {} ===\n", step.label);
+                                let _ = s.raw_log.append_raw(&step.provider, "info", "step_start", banner.as_bytes());
+                                (s.on_line)(&step.provider, &banner);
+                            }
+
+                            if step.provider == "desktop-themes"
+                                && let Some(pos) = step.argv.iter().position(|a| a == "-C")
+                                    && let Some(repo_dir) = step.argv.get(pos + 1) {
+                                        let tname = Path::new(repo_dir)
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "theme".into());
+                                        let _ = crate::theme_updater::backup_theme_directory(Path::new(repo_dir), backups_ref, &tname);
+                                    }
+
+                            let res = run_argv_streaming_sink(&step.provider, &step.argv, true, cancel_ref, |stream_name, bytes| {
+                                let text = String::from_utf8_lossy(bytes);
+                                let mut s = sink_mutex.lock().unwrap();
+                                let _ = s.raw_log.append_raw(&step.provider, stream_name, "chunk", bytes);
+                                (s.on_line)(&step.provider, &text);
+                            });
+
+                            match res {
+                                Ok((status, _)) if status.success() => {
+                                    let mut s = sink_mutex.lock().unwrap();
+                                    *s.succeeded_items += step.item_count;
+                                    let ok_msg = format!("\n[{}] Tamamlandı (çıkış: 0)\n", step.provider);
+                                    let _ = s.raw_log.append_raw(&step.provider, "info", "step_ok", ok_msg.as_bytes());
+                                    (s.on_line)(&step.provider, &ok_msg);
+                                }
+                                Ok((status, output)) => {
+                                    let finding = analyze_step_failure(&step.provider, status.code(), &output, pkexec_ref);
+                                    {
+                                        let mut s = sink_mutex.lock().unwrap();
+                                        let diag_msg = format!("\n[tanı · {}] {}: {}\n", step.provider, finding.title, finding.explanation);
+                                        let _ = s.raw_log.append_raw(&step.provider, "warn", "diagnostic", diag_msg.as_bytes());
+                                        (s.on_line)(&step.provider, &diag_msg);
+                                    }
+                                    let mut recovered = false;
+                                    if !cancel_ref.is_some_and(|c| c.load(Ordering::Relaxed))
+                                        && (finding.auto_fix_argv.is_some() || finding.retry_backoff_ms.is_some())
+                                    {
+                                        if let Some(ms) = finding.retry_backoff_ms {
+                                            std::thread::sleep(Duration::from_millis(ms));
+                                        }
+                                        let fix_ok = if let Some(ref fix_argv) = finding.auto_fix_argv {
+                                            run_argv_streaming_sink(&step.provider, fix_argv, false, cancel_ref, |sn, bytes| {
+                                                let text = String::from_utf8_lossy(bytes);
+                                                let mut s = sink_mutex.lock().unwrap();
+                                                let _ = s.raw_log.append_raw(&step.provider, sn, "chunk", bytes);
+                                                (s.on_line)(&step.provider, &text);
+                                            })
+                                            .map(|(st, _)| st.success())
+                                            .unwrap_or(false)
+                                        } else {
+                                            true
+                                        };
+                                        if fix_ok
+                                            && let Ok((rs, _)) = run_argv_streaming_sink(&step.provider, &step.argv, true, cancel_ref, |sn, bytes| {
+                                                let text = String::from_utf8_lossy(bytes);
+                                                let mut s = sink_mutex.lock().unwrap();
+                                                let _ = s.raw_log.append_raw(&step.provider, sn, "chunk", bytes);
+                                                (s.on_line)(&step.provider, &text);
+                                            })
+                                                && rs.success() {
+                                                    recovered = true;
+                                                }
+                                    }
+                                    let mut s = sink_mutex.lock().unwrap();
+                                    s.diagnostics.push(finding);
+                                    if recovered {
+                                        *s.self_healed_count += 1;
+                                        *s.succeeded_items += step.item_count;
+                                    } else {
+                                        *s.had_error = true;
+                                        *s.failed_items += step.item_count;
+                                        if !s.failed_providers.contains(&step.provider) {
+                                            s.failed_providers.push(step.provider.clone());
+                                        }
+                                        let err_msg = format!("[{}] Hata ile sonlandı (çıkış: {:?})\n", step.provider, status.code());
+                                        let _ = s.raw_log.append_raw(&step.provider, "error", "step_fail", err_msg.as_bytes());
+                                        (s.on_line)(&step.provider, &err_msg);
+                                    }
+                                }
+                                Err(e) => {
+                                    let mut s = sink_mutex.lock().unwrap();
+                                    *s.had_error = true;
+                                    *s.failed_items += step.item_count;
+                                    if !s.failed_providers.contains(&step.provider) {
+                                        s.failed_providers.push(step.provider.clone());
+                                    }
+                                    let err_msg = format!("[{}] Başlatılamadı: {e}\n", step.provider);
+                                    let _ = s.raw_log.append_raw(&step.provider, "error", "spawn_fail", err_msg.as_bytes());
+                                    (s.on_line)(&step.provider, &err_msg);
+                                    s.diagnostics.push(DiagnosticFinding {
+                                        kind: FailureKind::UnexecutableStep,
+                                        title: format!("{} Başlatılamadı", step.provider),
+                                        explanation: e.to_string(),
+                                        auto_fix_argv: None,
+                                        retry_backoff_ms: None,
+                                    });
+                                }
+                            }
+                        }
+                        Lane2Task::ThemeArchive(op) => {
+                            if let crate::themes::ThemeUpdateOp::ArchiveInstall {
+                                theme_name,
+                                target_dir,
+                                download_url,
+                                source_repo_url,
+                                new_version,
+                                new_commit,
+                            } = op
+                            {
+                                {
+                                    let mut s = sink_mutex.lock().unwrap();
+                                    *s.completed_units += 1;
+                                    let cur_idx = *s.completed_units;
+                                    let tot_units = s.total_units;
+                                    let tot = tot_units.max(1);
+                                    (s.on_progress)(UpdateProgressEvent {
+                                        phase: "applying".into(),
+                                        provider: "desktop-themes".into(),
+                                        step_index: cur_idx,
+                                        total_steps: tot_units,
+                                        fraction: 0.15 + (0.75 * ((cur_idx - 1) as f64 / tot as f64)),
+                                    });
+                                    if !s.providers_ran.iter().any(|p| p == "desktop-themes") {
+                                        s.providers_ran.push("desktop-themes".into());
+                                    }
+                                    let banner = format!("\n=== [{cur_idx}/{tot_units}] İkon / İmleç / Tema Paketi: {} → {} ===\n", theme_name, new_version);
+                                    let _ = s.raw_log.append_raw("desktop-themes", "info", "theme_start", banner.as_bytes());
+                                    (s.on_line)("desktop-themes", &banner);
+                                }
+                                let res = crate::theme_updater::apply_theme_archive_update(
+                                    theme_name,
+                                    Path::new(target_dir),
+                                    download_url,
+                                    source_repo_url,
+                                    new_version,
+                                    new_commit.as_deref(),
+                                    backups_ref,
+                                    |msg| {
+                                        let mut s = sink_mutex.lock().unwrap();
+                                        let _ = s.raw_log.append_raw("desktop-themes", "stdout", "theme_step", msg.as_bytes());
+                                        (s.on_line)("desktop-themes", msg);
+                                    },
+                                );
+                                let mut s = sink_mutex.lock().unwrap();
+                                match res {
+                                    Ok(()) => *s.succeeded_items += 1,
+                                    Err(e) => {
+                                        *s.had_error = true;
+                                        *s.failed_items += 1;
+                                        if !s.failed_providers.iter().any(|p| p == "desktop-themes") {
+                                            s.failed_providers.push("desktop-themes".into());
+                                        }
+                                        let emsg = format!("[desktop-themes] `{theme_name}` güncellenemedi: {e}\n");
+                                        let _ = s.raw_log.append_raw("desktop-themes", "error", "theme_fail", emsg.as_bytes());
+                                        (s.on_line)("desktop-themes", &emsg);
+                                        s.diagnostics.push(DiagnosticFinding {
+                                            kind: FailureKind::Unknown,
+                                            title: format!("Tema Güncelleme Hatası ({theme_name})"),
+                                            explanation: e.to_string(),
+                                            auto_fix_argv: None,
+                                            retry_backoff_ms: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        Lane2Task::AntigravityUserApp => {
+                            {
+                                let mut s = sink_mutex.lock().unwrap();
+                                *s.completed_units += 1;
+                                let cur_idx = *s.completed_units;
+                                let tot_units = s.total_units;
+                                let tot = tot_units.max(1);
+                                (s.on_progress)(UpdateProgressEvent {
+                                    phase: "applying".into(),
+                                    provider: "antigravity".into(),
+                                    step_index: cur_idx,
+                                    total_steps: tot_units,
+                                    fraction: 0.15 + (0.75 * ((cur_idx - 1) as f64 / tot as f64)),
+                                });
+                                if !s.providers_ran.iter().any(|p| p == "antigravity") {
+                                    s.providers_ran.push("antigravity".into());
+                                }
+                                let banner = format!("\n=== [{cur_idx}/{tot_units}] Google Antigravity 2.0 Masaüstü Uygulaması ===\n");
+                                let _ = s.raw_log.append_raw("antigravity", "info", "antigravity_start", banner.as_bytes());
+                                (s.on_line)("antigravity", &banner);
+                            }
+                            let res = crate::antigravity::apply_antigravity_app_update(|msg| {
+                                let mut s = sink_mutex.lock().unwrap();
+                                let _ = s.raw_log.append_raw("antigravity", "stdout", "antigravity_step", msg.as_bytes());
+                                (s.on_line)("antigravity", msg);
+                            });
+                            let mut s = sink_mutex.lock().unwrap();
+                            match res {
+                                Ok(()) => *s.succeeded_items += 1,
+                                Err(e) => {
+                                    *s.had_error = true;
+                                    *s.failed_items += 1;
+                                    if !s.failed_providers.iter().any(|p| p == "antigravity") {
+                                        s.failed_providers.push("antigravity".into());
+                                    }
+                                    let emsg = format!("[antigravity] Güncelleme başarısız: {e}\n");
+                                    let _ = s.raw_log.append_raw("antigravity", "error", "antigravity_fail", emsg.as_bytes());
+                                    (s.on_line)("antigravity", &emsg);
+                                    s.diagnostics.push(DiagnosticFinding {
+                                        kind: FailureKind::Unknown,
+                                        title: "Antigravity Uygulama Güncelleme Hatası".into(),
+                                        explanation: e.to_string(),
+                                        auto_fix_argv: None,
+                                        retry_backoff_ms: None,
+                                    });
+                                }
+                            }
+                        }
+                        Lane2Task::GnomeExt(uuid) => {
+                            if !is_valid_gnome_ext_uuid(&uuid) {
+                                let mut s = sink_mutex.lock().unwrap();
+                                *s.had_error = true;
+                                *s.failed_items += 1;
+                                if !s.failed_providers.iter().any(|p| p == "gnome-extensions") {
+                                    s.failed_providers.push("gnome-extensions".into());
+                                }
+                                let emsg = format!("[gnome-extensions] Geçersiz uzantı kimliği atlandı: {uuid}\n");
+                                let _ = s.raw_log.append_raw("gnome-extensions", "error", "invalid_uuid", emsg.as_bytes());
+                                (s.on_line)("gnome-extensions", &emsg);
+                                continue;
+                            }
+                            {
+                                let mut s = sink_mutex.lock().unwrap();
+                                *s.completed_units += 1;
+                                let cur_idx = *s.completed_units;
+                                let tot_units = s.total_units;
+                                let tot = tot_units.max(1);
+                                (s.on_progress)(UpdateProgressEvent {
+                                    phase: "applying".into(),
+                                    provider: "gnome-extensions".into(),
+                                    step_index: cur_idx,
+                                    total_steps: tot_units,
+                                    fraction: 0.15 + (0.75 * ((cur_idx - 1) as f64 / tot as f64)),
+                                });
+                                if !s.providers_ran.iter().any(|p| p == "gnome-extensions") {
+                                    s.providers_ran.push("gnome-extensions".into());
+                                }
+                                let banner = format!("\n=== [{cur_idx}/{tot_units}] GNOME Uzantısı: {uuid} ===\n");
+                                let _ = s.raw_log.append_raw("gnome-extensions", "info", "ext_start", banner.as_bytes());
+                                (s.on_line)("gnome-extensions", &banner);
+                            }
+                            match (curl_bin.as_ref(), ge_bin.as_ref()) {
+                                (Some(curl), Some(ge)) => {
+                                    let dl_dir = crate::paths::xdg_cache_dir().join(format!("refit/ext-tmp-{}", std::process::id()));
+                                    let _ = std::os::unix::fs::DirBuilderExt::mode(
+                                        std::fs::DirBuilder::new().recursive(true),
+                                        0o700,
+                                    )
+                                    .create(&dl_dir);
+                                    let zip_path = dl_dir.join(format!("{uuid}.shell-extension.zip"));
+                                    let dl_url = format!(
+                                        "https://extensions.gnome.org/download-extension/{uuid}.shell-extension.zip?shell_version={shell_ver}"
+                                    );
+                                    let dl_argv = vec![
+                                        curl.display().to_string(),
+                                        "-fSL".into(),
+                                        "--proto".into(),
+                                        "=https".into(),
+                                        "--proto-redir".into(),
+                                        "=https".into(),
+                                        "--max-time".into(),
+                                        "20".into(),
+                                        "-o".into(),
+                                        zip_path.display().to_string(),
+                                        dl_url,
+                                    ];
+                                    let dl_ok = run_argv_streaming_sink("gnome-extensions", &dl_argv, false, cancel_ref, |sn, bytes| {
+                                        let text = String::from_utf8_lossy(bytes);
+                                        let mut s = sink_mutex.lock().unwrap();
+                                        let _ = s.raw_log.append_raw("gnome-extensions", sn, "chunk", bytes);
+                                        (s.on_line)("gnome-extensions", &text);
+                                    })
+                                    .is_ok_and(|(st, _)| st.success());
+                                    if dl_ok {
+                                        let inst_argv = vec![
+                                            ge.display().to_string(),
+                                            "install".into(),
+                                            "--force".into(),
+                                            zip_path.display().to_string(),
+                                        ];
+                                        let inst_ok = run_argv_streaming_sink("gnome-extensions", &inst_argv, false, cancel_ref, |sn, bytes| {
+                                            let text = String::from_utf8_lossy(bytes);
+                                            let mut s = sink_mutex.lock().unwrap();
+                                            let _ = s.raw_log.append_raw("gnome-extensions", sn, "chunk", bytes);
+                                            (s.on_line)("gnome-extensions", &text);
+                                        })
+                                        .is_ok_and(|(st, _)| st.success());
+                                        let _ = fs::remove_file(&zip_path);
+                                        let mut s = sink_mutex.lock().unwrap();
+                                        if inst_ok {
+                                            *s.succeeded_items += 1;
+                                            let ok_msg = format!("[gnome-extensions] {uuid} güncellendi.\n");
+                                            let _ = s.raw_log.append_raw("gnome-extensions", "info", "ext_ok", ok_msg.as_bytes());
+                                            (s.on_line)("gnome-extensions", &ok_msg);
+                                        } else {
+                                            *s.had_error = true;
+                                            *s.failed_items += 1;
+                                            if !s.failed_providers.iter().any(|p| p == "gnome-extensions") {
+                                                s.failed_providers.push("gnome-extensions".into());
+                                            }
+                                            let emsg = format!("[gnome-extensions] {uuid} kurulumu başarısız.\n");
+                                            let _ = s.raw_log.append_raw("gnome-extensions", "error", "ext_install_fail", emsg.as_bytes());
+                                            (s.on_line)("gnome-extensions", &emsg);
+                                            s.diagnostics.push(DiagnosticFinding {
+                                                kind: FailureKind::Unknown,
+                                                title: format!("GNOME Uzantı Kurulum Hatası ({uuid})"),
+                                                explanation: "gnome-extensions install --force başarısız oldu.".into(),
+                                                auto_fix_argv: None,
+                                                retry_backoff_ms: None,
+                                            });
+                                        }
+                                    } else {
+                                        let _ = fs::remove_file(&zip_path);
+                                        let mut s = sink_mutex.lock().unwrap();
+                                        *s.had_error = true;
+                                        *s.failed_items += 1;
+                                        if !s.failed_providers.iter().any(|p| p == "gnome-extensions") {
+                                            s.failed_providers.push("gnome-extensions".into());
+                                        }
+                                        let emsg = format!("[gnome-extensions] {uuid} indirilemedi.\n");
+                                        let _ = s.raw_log.append_raw("gnome-extensions", "error", "ext_dl_fail", emsg.as_bytes());
+                                        (s.on_line)("gnome-extensions", &emsg);
+                                        s.diagnostics.push(DiagnosticFinding {
+                                            kind: FailureKind::TransientNetwork,
+                                            title: format!("GNOME Uzantısı İndirilemedi ({uuid})"),
+                                            explanation: "extensions.gnome.org üzerinden arşiv indirilemedi.".into(),
+                                            auto_fix_argv: None,
+                                            retry_backoff_ms: None,
+                                        });
+                                    }
+                                }
+                                _ => {
+                                    let mut s = sink_mutex.lock().unwrap();
+                                    *s.had_error = true;
+                                    *s.failed_items += 1;
+                                    if !s.failed_providers.iter().any(|p| p == "gnome-extensions") {
+                                        s.failed_providers.push("gnome-extensions".into());
+                                    }
+                                    let emsg = "[gnome-extensions] curl veya gnome-extensions bulunamadı.\n";
+                                    let _ = s.raw_log.append_raw("gnome-extensions", "error", "ext_missing_bin", emsg.as_bytes());
+                                    (s.on_line)("gnome-extensions", emsg);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 
     // 3. Post-update boot & kernel/initramfs verification + pending config check
@@ -1103,16 +1838,21 @@ where
         on_line("refit", &cfg_line);
     }
 
-    let final_status = if !had_error {
+    let final_status = if cancelled {
+        if succeeded_items > 0 { "partial" } else { "cancelled" }
+    } else if !had_error && failed_items == 0 {
         "success"
-    } else if succeeded_steps > 0 {
+    } else if succeeded_items > 0 {
         "partial"
     } else {
         "failed"
     };
 
     let reboot = check_reboot_required();
-    let mut manifest = raw_log.finish(mode, final_status, items.len(), reboot, providers_ran)?;
+    let mut manifest = raw_log.finish(mode, final_status, succeeded_items, reboot, providers_ran)?;
+    manifest.failed_count = failed_items;
+    manifest.skipped_count = skipped_items;
+    manifest.failed_providers = failed_providers;
     manifest.checkpoint_id = checkpoint_id;
     manifest.diagnostics = diagnostics;
     manifest.self_healed_count = self_healed_count;
@@ -1271,5 +2011,43 @@ mod tests {
         if find_user_tool("agy").or_else(|| find_in_path("agy")).is_some() {
             assert!(plan.iter().any(|s| s.provider == "antigravity" && s.argv.iter().any(|a| a == "update")));
         }
+    }
+
+    #[test]
+    fn execution_plan_passes_ignore_for_held_pacman_packages() {
+        let mut held_pkg = dummy_item("pacman", "nvidia");
+        held_pkg.held = true;
+        let active_pkg = dummy_item("pacman", "bash");
+        let plan = build_execution_plan(&[held_pkg, active_pkg], true);
+        let pac = plan.iter().find(|s| s.provider == "pacman").unwrap();
+        assert_eq!(pac.item_count, 1);
+        let pos = pac.argv.iter().position(|a| a == "--ignore").unwrap();
+        assert_eq!(pac.argv[pos + 1], "nvidia");
+    }
+
+    #[test]
+    fn isolation_helpers_and_uuid_validation_work() {
+        assert!(is_primary_os_provider("pacman"));
+        assert!(is_aur_provider("paru"));
+        assert!(!is_aur_provider("flatpak"));
+        assert!(is_valid_gnome_ext_uuid("blur-my-shell@aunetx"));
+        assert!(!is_valid_gnome_ext_uuid("../evil@aunetx"));
+        assert!(!is_valid_gnome_ext_uuid("a/b@c"));
+    }
+
+    #[test]
+    fn two_lane_partition_and_shell_quote_work() {
+        assert_eq!(shell_single_quote("foo'bar baz"), "'foo'\\''bar baz'");
+        let steps = vec![
+            PlannedStep { provider: "pacman".into(), label: "".into(), argv: vec![], needs_root: true, item_count: 1 },
+            PlannedStep { provider: "flatpak".into(), label: "".into(), argv: vec![], needs_root: true, item_count: 1 },
+            PlannedStep { provider: "paru".into(), label: "".into(), argv: vec![], needs_root: false, item_count: 1 },
+            PlannedStep { provider: "bun".into(), label: "".into(), argv: vec![], needs_root: false, item_count: 1 },
+            PlannedStep { provider: "uv".into(), label: "".into(), argv: vec![], needs_root: false, item_count: 1 },
+        ];
+        let (r, a, u) = partition_execution_steps(&steps);
+        assert_eq!(r.len(), 2);
+        assert_eq!(a.len(), 1);
+        assert_eq!(u.len(), 2);
     }
 }

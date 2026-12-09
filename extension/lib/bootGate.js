@@ -4,7 +4,6 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-const LOAD_THRESHOLD_FACTOR = 0.65;
 const BACKOFF_SECONDS = [60, 180, 420, 900];
 
 /**
@@ -78,6 +77,19 @@ export class SmartBootGate {
         const baseDelay = this._settings.get_int('boot-delay-seconds');
         const jitter = Math.floor(Math.random() * 15);
         this._scheduleAttempt(baseDelay + jitter, 'boot');
+    }
+
+    reschedule() {
+        if (this._destroyed)
+            return;
+        this._clearTimer();
+        this._clearPeriodic();
+        this._disconnectNetWait();
+        this._retryIndex = 0;
+        if (this._settings.get_int('check-interval-minutes') > 0)
+            this._schedulePeriodic();
+        else
+            this._notifyNext(0, 'manual');
     }
 
     _notifyNext(delaySeconds, reason) {

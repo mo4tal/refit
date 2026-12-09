@@ -5,8 +5,8 @@
 
 use crate::assets::load_assets_config;
 use crate::catalog::probe_all_providers;
-use crate::hardware::scan_hardware_and_drivers;
-use crate::harmony::run_system_harmony_audit;
+use crate::hardware::{scan_hardware_and_drivers, HardwareAuditReport};
+use crate::harmony::{run_system_harmony_audit, HarmonyReport};
 use crate::icons::IconResolver;
 use crate::model::{UpdateItem, UpdateSnapshot, Urgency};
 use crate::naming::{diff_versions, resolve_display_name, NamingInput};
@@ -95,49 +95,86 @@ pub fn classify_urgency(provider: &str, raw_name: &str, advisories: &[String]) -
     Urgency::Standard
 }
 
-fn read_pacman_ignores() -> HashSet<String> {
-    let mut set = HashSet::new();
-    let Ok(txt) = fs::read_to_string("/etc/pacman.conf") else {
-        return set;
-    };
-    for line in txt.lines() {
-        let l = line.trim();
-        if l.starts_with('#') {
+#[derive(Default)]
+struct PacmanIgnores {
+    pkg_globs: Vec<String>,
+    group_globs: Vec<String>,
+}
+
+impl PacmanIgnores {
+    fn matches_pkg(&self, pkg_name: &str) -> bool {
+        if self.pkg_globs.iter().any(|g| glob_match(g, pkg_name)) {
+            return true;
+        }
+        if !self.group_globs.is_empty()
+            && let Some(groups) = pacman_local_groups(pkg_name) {
+                return groups
+                    .iter()
+                    .any(|grp| self.group_globs.iter().any(|g| glob_match(g, grp)));
+            }
+        false
+    }
+}
+
+fn pacman_local_groups(pkg_name: &str) -> Option<Vec<String>> {
+    let entries = fs::read_dir("/var/lib/pacman/local").ok()?;
+    let prefix = format!("{pkg_name}-");
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(&prefix) {
             continue;
         }
-        if let Some(rest) = l.strip_prefix("IgnorePkg") {
-            if let Some((_, val)) = rest.split_once('=') {
-                for pkg in val.split_whitespace() {
-                    set.insert(pkg.to_string());
+        // Verify exact pkgname (second-to-last dash separates pkgname from pkgver)
+        let parts: Vec<&str> = name.rsplitn(3, '-').collect();
+        if parts.len() == 3 && parts[2] == pkg_name {
+            let desc = fs::read_to_string(entry.path().join("desc")).ok()?;
+            let mut in_groups = false;
+            let mut groups = Vec::new();
+            for line in desc.lines() {
+                let t = line.trim();
+                if t.starts_with('%') {
+                    in_groups = t == "%GROUPS%";
+                    continue;
+                }
+                if in_groups && !t.is_empty() {
+                    groups.push(t.to_string());
                 }
             }
+            return Some(groups);
         }
     }
-    set
+    None
 }
 
-fn is_opensuse_rolling() -> bool {
-    let Ok(txt) = fs::read_to_string("/etc/os-release") else {
-        return false;
+fn read_pacman_ignores() -> PacmanIgnores {
+    let mut out = PacmanIgnores::default();
+    let Ok(txt) = fs::read_to_string("/etc/pacman.conf") else {
+        return out;
     };
-    let l = txt.to_lowercase();
-    l.contains("tumbleweed") || l.contains("slowroll")
+    for raw in txt.lines() {
+        let no_comment = raw.split('#').next().unwrap_or("").trim();
+        if no_comment.is_empty() {
+            continue;
+        }
+        if let Some(rest) = no_comment.strip_prefix("IgnorePkg") {
+            if let Some((_, val)) = rest.split_once('=') {
+                for pkg in val.split_whitespace() {
+                    out.pkg_globs.push(pkg.to_string());
+                }
+            }
+        } else if let Some(rest) = no_comment.strip_prefix("IgnoreGroup")
+            && let Some((_, val)) = rest.split_once('=') {
+                for grp in val.split_whitespace() {
+                    out.group_globs.push(grp.to_string());
+                }
+            }
+    }
+    out
 }
+
+pub use crate::util::parse_human_size_bytes;
 
 fn run_low_prio_bounded(program: &Path, args: &[&str], cwd: Option<&Path>, timeout_secs: u64) -> std::io::Result<std::process::Output> {
-    let p_str = program.display().to_string();
-    if let Some(ionice) = find_in_path("ionice") {
-        let mut full_args: Vec<&str> = vec!["-c", "3"];
-        let nice_path = find_in_path("nice").map(|n| n.display().to_string());
-        if let Some(ref np) = nice_path {
-            full_args.extend_from_slice(&[np.as_str(), "-n", "19", p_str.as_str()]);
-            full_args.extend_from_slice(args);
-            return run_cmd_timeout(&ionice, &full_args, cwd, Duration::from_secs(timeout_secs));
-        }
-        full_args.push(p_str.as_str());
-        full_args.extend_from_slice(args);
-        return run_cmd_timeout(&ionice, &full_args, cwd, Duration::from_secs(timeout_secs));
-    }
     run_cmd_timeout(program, args, cwd, Duration::from_secs(timeout_secs))
 }
 
@@ -158,6 +195,7 @@ pub struct RawCandidate {
 }
 
 impl RawCandidate {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         provider: impl Into<String>,
         category: impl Into<String>,
@@ -199,38 +237,7 @@ fn format_cmd_error(provider: &str, out: &std::process::Output) -> String {
     format!("{provider}: {detail}")
 }
 
-/// Parses human-readable sizes emitted by `flatpak remote-ls` (e.g. `131.3\u{00a0}MB`, `15,7 MB`, `282.8 kB`, `1.2 GiB`).
-pub fn parse_human_size_bytes(raw: &str) -> u64 {
-    let normalized = raw.replace('\u{00a0}', " ").replace(',', ".");
-    let trimmed = normalized.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
-    let mut parts = trimmed.split_whitespace();
-    let Some(num_str) = parts.next() else {
-        return 0;
-    };
-    let Ok(val) = num_str.parse::<f64>() else {
-        return 0;
-    };
-    if !val.is_finite() || val < 0.0 {
-        return 0;
-    }
-    let unit = parts.next().unwrap_or("B").to_ascii_lowercase();
-    let mult: f64 = match unit.as_str() {
-        "b" | "byte" | "bytes" => 1.0,
-        "kb" => 1_000.0,
-        "kib" => 1_024.0,
-        "mb" => 1_000_000.0,
-        "mib" => 1_048_576.0,
-        "gb" => 1_000_000_000.0,
-        "gib" => 1_073_741_824.0,
-        "tb" => 1_000_000_000_000.0,
-        "tib" => 1_099_511_627_776.0,
-        _ => 1.0,
-    };
-    (val * mult).round() as u64
-}
+// Re-exported `parse_human_size_bytes` lives in `crate::util`.
 
 fn strip_flatpak_ref_kind(ref_str: &str) -> &str {
     ref_str
@@ -306,265 +313,7 @@ pub fn parse_pacman_like(stdout: &str, provider: &str) -> Vec<RawCandidate> {
     out
 }
 
-pub fn parse_apt_upgradable(stdout: &str) -> Vec<RawCandidate> {
-    let mut out = Vec::new();
-    for raw in stdout.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with("Listing") {
-            continue;
-        }
-        let Some((pkg_repo, rest)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some((pkg, _repo)) = pkg_repo.split_once('/') else {
-            continue;
-        };
-        let mut fields = rest.split_whitespace();
-        let Some(new_ver) = fields.next() else {
-            continue;
-        };
-        let cur_ver = rest
-            .split_once("[upgradable from:")
-            .and_then(|(_, r)| r.split_once(']'))
-            .map(|(v, _)| v.trim())
-            .unwrap_or("");
-        if cur_ver.is_empty() {
-            continue;
-        }
-        out.push(RawCandidate::new(
-            "apt",
-            "system",
-            None,
-            pkg,
-            "",
-            cur_ver,
-            new_ver,
-            0,
-            true,
-        ));
-    }
-    out
-}
-
-/// Parses tabular `dnf5 -q check-upgrade` and `dnf -q check-upgrade` output across all Linux architectures.
-pub fn parse_dnf_check_upgrade(stdout: &str, provider: &str) -> Vec<RawCandidate> {
-    let mut out = Vec::new();
-    for raw in stdout.lines() {
-        let line = raw.trim();
-        if line.is_empty()
-            || line.starts_with("Last metadata")
-            || line.starts_with("Updating and loading")
-            || line.starts_with("Repositories loaded")
-        {
-            continue;
-        }
-        if line.starts_with("Obsoleting Packages") || line.starts_with("Security:") {
-            break;
-        }
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() < 3 {
-            continue;
-        }
-        let Some((pkg, arch)) = cols[0].rsplit_once('.') else {
-            continue;
-        };
-        if !matches!(
-            arch,
-            "x86_64"
-                | "aarch64"
-                | "noarch"
-                | "i686"
-                | "armv7hl"
-                | "ppc64le"
-                | "s390x"
-                | "riscv64"
-                | "x86_64_v2"
-                | "x86_64_v3"
-                | "x86_64_v4"
-        ) {
-            continue;
-        }
-        out.push(RawCandidate::new(
-            provider,
-            "system",
-            None,
-            pkg,
-            "",
-            "",
-            cols[1],
-            0,
-            true,
-        ));
-    }
-    out
-}
-
-pub fn parse_dnf4_check_upgrade(stdout: &str) -> Vec<RawCandidate> {
-    parse_dnf_check_upgrade(stdout, "dnf")
-}
-
-/// Parses BOTH `zypper --xmlout list-updates` (`<update ...>`) AND
-/// `zypper --xmlout dup --dry-run` (`<to-upgrade><solvable .../>`) regardless of XML attribute order.
-pub fn parse_zypper_xml(stdout: &str) -> Vec<RawCandidate> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let extract_attr = |tag: &str, key: &str| -> Option<String> {
-        let needle = format!("{key}=\"");
-        let start = tag.find(&needle)? + needle.len();
-        let end = tag[start..].find('"')? + start;
-        Some(tag[start..end].to_string())
-    };
-    let mut in_to_upgrade = false;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains("<to-upgrade>") {
-            in_to_upgrade = true;
-        }
-        if trimmed.contains("</to-upgrade>") {
-            in_to_upgrade = false;
-        }
-        let is_update_tag = trimmed.starts_with("<update ");
-        let is_upgrade_solvable = trimmed.starts_with("<solvable ")
-            && (in_to_upgrade
-                || extract_attr(trimmed, "edition-old").is_some()
-                || extract_attr(trimmed, "status").as_deref() == Some("upgraded"))
-            && extract_attr(trimmed, "type").as_deref().unwrap_or("package") == "package";
-
-        if !is_update_tag && !is_upgrade_solvable {
-            continue;
-        }
-        let Some(name) = extract_attr(trimmed, "name") else {
-            continue;
-        };
-        let Some(new_ver) = extract_attr(trimmed, "edition") else {
-            continue;
-        };
-        let cur_ver = extract_attr(trimmed, "edition-old").unwrap_or_default();
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        out.push(RawCandidate::new(
-            "zypper",
-            "system",
-            None,
-            name,
-            extract_attr(trimmed, "summary").unwrap_or_default(),
-            cur_ver,
-            new_ver,
-            0,
-            false,
-        ));
-    }
-    out
-}
-
-/// Parses `emerge -puDN --color=n @world` read-only pretend output for Gentoo Linux.
-pub fn parse_emerge_pretend(stdout: &str) -> Vec<RawCandidate> {
-    let mut out = Vec::new();
-    for raw in stdout.lines() {
-        let line = raw.trim();
-        if !line.starts_with("[ebuild") && !line.starts_with("[binary") {
-            continue;
-        }
-        let Some((_, rest)) = line.split_once(']') else {
-            continue;
-        };
-        let tokens: Vec<&str> = rest.split_whitespace().collect();
-        let Some(atom_ver) = tokens.first() else {
-            continue;
-        };
-        // e.g. `sys-apps/systemd-257.2:0/2` -> strip `:slot` and `::repo`
-        let clean = atom_ver.split(':').next().unwrap_or(atom_ver);
-        let bytes = clean.as_bytes();
-        let mut split_idx = None;
-        for i in 1..bytes.len().saturating_sub(1) {
-            if bytes[i] == b'-' && bytes[i + 1].is_ascii_digit() {
-                split_idx = Some(i);
-            }
-        }
-        let Some(idx) = split_idx else {
-            continue;
-        };
-        let pkg = &clean[..idx];
-        let new_ver = &clean[idx + 1..];
-        let old_ver = rest
-            .split_once('[')
-            .and_then(|(_, r)| r.split_once(']'))
-            .map(|(v, _)| v.split(':').next().unwrap_or(v).trim())
-            .unwrap_or("");
-        out.push(RawCandidate::new(
-            "emerge",
-            "system",
-            None,
-            pkg,
-            "Gentoo Portage paketi",
-            old_ver,
-            new_ver,
-            0,
-            false,
-        ));
-    }
-    out
-}
-
-pub fn parse_xbps_updates(stdout: &str) -> Vec<RawCandidate> {
-    let mut out = Vec::new();
-    for raw in stdout.lines() {
-        let cols: Vec<&str> = raw.split_whitespace().collect();
-        if cols.len() >= 2 && cols[1] == "update" {
-            if let Some((pkg, ver)) = cols[0].rsplit_once('-') {
-                out.push(RawCandidate::new(
-                    "xbps",
-                    "system",
-                    None,
-                    pkg,
-                    "",
-                    "",
-                    ver,
-                    0,
-                    false,
-                ));
-            }
-        }
-    }
-    out
-}
-
-pub fn parse_apk_updates(stdout: &str) -> Vec<RawCandidate> {
-    let mut out = Vec::new();
-    for raw in stdout.lines() {
-        let Some((left, right)) = raw.trim().split_once("[upgradable from:") else {
-            continue;
-        };
-        let first_tok = left.split_whitespace().next().unwrap_or("");
-        let old_tok = right.trim_end_matches(']').trim();
-        let split_apk_pkg = |tok: &str| -> Option<(String, String)> {
-            let bytes = tok.as_bytes();
-            for i in 1..bytes.len().saturating_sub(1) {
-                if bytes[i] == b'-' && bytes[i + 1].is_ascii_digit() {
-                    return Some((tok[..i].to_string(), tok[i + 1..].to_string()));
-                }
-            }
-            None
-        };
-        if let (Some((name, new_v)), Some((_, old_v))) = (split_apk_pkg(first_tok), split_apk_pkg(old_tok)) {
-            out.push(RawCandidate::new(
-                "apk",
-                "system",
-                None,
-                name,
-                "",
-                old_v,
-                new_v,
-                0,
-                false,
-            ));
-        }
-    }
-    out
-}
-
-/// Parses `flatpak remote-ls --<scope> --updates --columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f`
+/// Parses `flatpak remote-ls` columns.
 /// cross-referenced with `parse_flatpak_installed(...)` for true current->new version & commit diffs and download sizes.
 pub fn parse_flatpak_remote_updates(
     stdout: &str,
@@ -707,36 +456,61 @@ fn is_benign_flatpak_scope_err(stderr: &str) -> bool {
 }
 
 fn scan_flatpak_updates(bin: &Path) -> Result<Vec<RawCandidate>, String> {
-    let installed = run_low_prio_bounded(
-        bin,
-        &[
-            "list",
-            "--columns=application:f,version:f,branch:f,active:f,installation:f,ref:f",
-        ],
-        None,
-        10,
-    )
-    .ok()
-    .filter(|o| o.status.success())
-    .map(|o| parse_flatpak_installed(&String::from_utf8_lossy(&o.stdout)))
-    .unwrap_or_default();
+    let mut inst_res = None;
+    let mut sys_res = None;
+    let mut usr_res = None;
+
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            inst_res = run_low_prio_bounded(
+                bin,
+                &[
+                    "list",
+                    "--columns=application:f,version:f,branch:f,active:f,installation:f,ref:f",
+                ],
+                None,
+                10,
+            )
+            .ok();
+        });
+        s.spawn(|| {
+            sys_res = Some(run_low_prio_bounded(
+                bin,
+                &[
+                    "remote-ls",
+                    "--system",
+                    "--updates",
+                    "--columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f",
+                ],
+                None,
+                20,
+            ));
+        });
+        s.spawn(|| {
+            usr_res = Some(run_low_prio_bounded(
+                bin,
+                &[
+                    "remote-ls",
+                    "--user",
+                    "--updates",
+                    "--columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f",
+                ],
+                None,
+                20,
+            ));
+        });
+    });
+
+    let installed = inst_res
+        .filter(|o| o.status.success())
+        .map(|o| parse_flatpak_installed(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
 
     let mut combined = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut hard_errors = Vec::new();
 
-    for (scope, scope_flag) in [("system", "--system"), ("user", "--user")] {
-        let res = run_low_prio_bounded(
-            bin,
-            &[
-                "remote-ls",
-                scope_flag,
-                "--updates",
-                "--columns=application:f,name:f,version:f,branch:f,commit:f,ref:f,download-size:f,origin:f",
-            ],
-            None,
-            20,
-        );
+    for (scope, res) in [("system", sys_res.unwrap()), ("user", usr_res.unwrap())] {
         match res {
             Ok(out) if out.status.success() => {
                 for item in parse_flatpak_remote_updates(&String::from_utf8_lossy(&out.stdout), scope, &installed) {
@@ -771,17 +545,20 @@ pub fn is_os_managed_node_pkg(pkg_name: &str, location_hint: Option<&str>) -> bo
     if let Some(loc) = location_hint.map(str::trim).filter(|s| !s.is_empty()) {
         // Trust npm's reported location directly: user prefixes (e.g. ~/.npm-global/...)
         // must NOT be hidden even if a separate OS-managed copy exists in /usr/lib/node_modules/.
-        return loc.starts_with("/usr/lib/") || loc.starts_with("/lib/");
+        return loc.starts_with("/usr/lib/")
+            || loc.starts_with("/usr/lib64/")
+            || loc.starts_with("/usr/local/lib/")
+            || loc.starts_with("/lib/");
     }
-    let sys_pkg_dir = Path::new("/usr/lib/node_modules").join(pkg_name);
-    if sys_pkg_dir.exists() {
-        let current_uid = unsafe { libc::geteuid() };
-        if current_uid != 0 {
-            if let Ok(meta) = fs::metadata(&sys_pkg_dir) {
-                if meta.uid() == 0 {
-                    return true;
-                }
-            }
+    for base in ["/usr/lib/node_modules", "/usr/lib64/node_modules", "/usr/local/lib/node_modules"] {
+        let sys_pkg_dir = Path::new(base).join(pkg_name);
+        if sys_pkg_dir.exists() {
+            let current_uid = unsafe { libc::geteuid() };
+            if current_uid != 0
+                && let Ok(meta) = fs::metadata(&sys_pkg_dir)
+                    && meta.uid() == 0 {
+                        return true;
+                    }
         }
     }
     false
@@ -792,7 +569,7 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
         return Vec::new();
     };
     let mut out = Vec::new();
-        if let Some(arr) = val.as_array() {
+    if let Some(arr) = val.as_array() {
         for p in arr {
             let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
                 continue;
@@ -801,7 +578,11 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
                 continue;
             };
             let cur_ver = p.get("current").and_then(|v| v.as_str()).unwrap_or("");
-            if cur_ver == new_ver {
+            if cur_ver.is_empty() || !crate::util::is_newer_version(cur_ver, new_ver) {
+                continue;
+            }
+            let loc = p.get("location").and_then(|v| v.as_str());
+            if is_os_managed_node_pkg(name, loc) {
                 continue;
             }
             out.push(RawCandidate::new(
@@ -831,11 +612,11 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
             continue;
         };
         let cur_ver = info.get("current").and_then(|v| v.as_str()).unwrap_or("");
-        if cur_ver == new_ver {
+        if cur_ver.is_empty() || !crate::util::is_newer_version(cur_ver, new_ver) {
             continue;
         }
         let loc = info.get("location").and_then(|v| v.as_str());
-        if provider == "npm" && is_os_managed_node_pkg(name, loc) {
+        if is_os_managed_node_pkg(name, loc) {
             continue;
         }
         out.push(RawCandidate::new(
@@ -854,23 +635,7 @@ pub fn parse_node_outdated_json(stdout: &str, provider: &str) -> Vec<RawCandidat
 }
 
 fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ch.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    crate::util::strip_ansi(input)
 }
 
 pub fn parse_bun_outdated_table(stdout: &str) -> Vec<RawCandidate> {
@@ -964,20 +729,50 @@ pub fn parse_brew_outdated_json(stdout: &str) -> Vec<RawCandidate> {
             let Some(name) = f.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let cur = f
+            let mut installed: Vec<&str> = f
                 .get("installed_versions")
                 .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+            installed.sort_by(|a, b| crate::version::compare_versions(a, b));
+            let cur = installed.last().copied().unwrap_or("");
             let new_v = f.get("current_version").and_then(|v| v.as_str()).unwrap_or("");
-            if !new_v.is_empty() && cur != new_v {
+            if !new_v.is_empty() && (cur.is_empty() || crate::util::is_newer_version(cur, new_v)) {
                 out.push(RawCandidate::new(
                     "brew",
                     "developer",
                     Some("brew".into()),
                     name,
                     "Homebrew paketi",
+                    cur,
+                    new_v,
+                    0,
+                    true,
+                ));
+            }
+        }
+    }
+    if let Some(arr) = val.get("casks").and_then(|v| v.as_array()) {
+        for c in arr {
+            let Some(name) = c.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let cur = c
+                .get("installed_versions")
+                .and_then(|v| {
+                    v.as_array()
+                        .and_then(|a| a.iter().filter_map(|x| x.as_str()).max_by(|a, b| crate::version::compare_versions(a, b)))
+                        .or_else(|| v.as_str())
+                })
+                .unwrap_or("");
+            let new_v = c.get("current_version").and_then(|v| v.as_str()).unwrap_or("");
+            if !new_v.is_empty() && (cur.is_empty() || crate::util::is_newer_version(cur, new_v)) {
+                out.push(RawCandidate::new(
+                    "brew",
+                    "application",
+                    Some("brew".into()),
+                    name,
+                    "Homebrew Cask uygulaması",
                     cur,
                     new_v,
                     0,
@@ -1002,7 +797,7 @@ pub fn parse_mise_outdated_json(stdout: &str) -> Vec<RawCandidate> {
             continue;
         };
         let cur = info.get("current").and_then(|v| v.as_str()).unwrap_or("");
-        if cur != latest {
+        if cur.is_empty() || crate::util::is_newer_version(cur, latest) {
             out.push(RawCandidate::new(
                 "mise",
                 "developer",
@@ -1031,7 +826,7 @@ pub fn parse_composer_outdated_json(stdout: &str) -> Vec<RawCandidate> {
             };
             let cur = p.get("version").and_then(|v| v.as_str()).unwrap_or("");
             let latest = p.get("latest").and_then(|v| v.as_str()).unwrap_or("");
-            if !latest.is_empty() && cur != latest {
+            if !latest.is_empty() && (cur.is_empty() || crate::util::is_newer_version(cur, latest)) {
                 out.push(RawCandidate::new(
                     "composer",
                     "developer",
@@ -1079,43 +874,77 @@ pub fn parse_gem_outdated(stdout: &str) -> Vec<RawCandidate> {
     out
 }
 
-fn query_snapd_socket() -> Vec<RawCandidate> {
-    if !Path::new("/run/snapd.socket").exists() {
-        return Vec::new();
+fn decode_http_chunked(body: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let line_end = rest.find("\r\n")?;
+        let size_hex = rest[..line_end].split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        rest = &rest[line_end + 2..];
+        if size == 0 {
+            break;
+        }
+        if rest.len() < size {
+            return None;
+        }
+        out.push_str(&rest[..size]);
+        rest = &rest[size..];
+        if let Some(after) = rest.strip_prefix("\r\n") {
+            rest = after;
+        }
     }
-    let Ok(mut stream) = UnixStream::connect("/run/snapd.socket") else {
-        return Vec::new();
-    };
+    Some(out)
+}
+
+fn query_snapd_socket() -> Result<Vec<RawCandidate>, String> {
+    if !Path::new("/run/snapd.socket").exists() {
+        return Ok(Vec::new());
+    }
+    let mut stream = UnixStream::connect("/run/snapd.socket").map_err(|e| format!("snapd: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
-    let _ = stream.write_all(b"GET /v2/find?select=refresh HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(b"GET /v2/find?select=refresh HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .map_err(|e| format!("snapd: {e}"))?;
     let mut raw = String::new();
     let _ = stream.read_to_string(&mut raw);
-    let Some((_, body)) = raw.split_once("\r\n\r\n") else {
-        return Vec::new();
+    let Some((headers, raw_body)) = raw.split_once("\r\n\r\n") else {
+        return Err("snapd: geçersiz HTTP yanıtı".into());
     };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Vec::new();
+    let is_chunked = headers.to_ascii_lowercase().contains("transfer-encoding: chunked");
+    let decoded;
+    let body = if is_chunked {
+        decoded = decode_http_chunked(raw_body).ok_or_else(|| "snapd: chunked yanıt çözülemedi".to_string())?;
+        decoded.as_str()
+    } else {
+        raw_body
     };
+    let val = serde_json::from_str::<serde_json::Value>(body).map_err(|e| format!("snapd JSON: {e}"))?;
     let mut out = Vec::new();
     if let Some(arr) = val.get("result").and_then(|r| r.as_array()) {
         for s in arr {
             let Some(name) = s.get("name").and_then(|v| v.as_str()) else {
                 continue;
             };
+            let cur_v = s
+                .get("installed-version")
+                .or_else(|| s.get("installed_version"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             out.push(RawCandidate::new(
                 "snap",
                 "application",
                 None,
                 name,
                 s.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
-                s.get("installed_version").and_then(|v| v.as_str()).unwrap_or(""),
+                cur_v,
                 s.get("version").and_then(|v| v.as_str()).unwrap_or(""),
                 s.get("download-size").and_then(|v| v.as_u64()).unwrap_or(0),
                 true,
             ));
         }
     }
-    out
+    Ok(out)
 }
 
 fn scan_bun_global(bun_bin: &Path) -> Result<Vec<RawCandidate>, String> {
@@ -1137,28 +966,101 @@ fn scan_bun_global(bun_bin: &Path) -> Result<Vec<RawCandidate>, String> {
     let out = run_low_prio_bounded(bun_bin, &["outdated", "--no-progress"], Some(&global_dir), 12)
         .map_err(|e| format!("bun: {e}"))?;
     let parsed = parse_bun_outdated_table(&String::from_utf8_lossy(&out.stdout));
-    if !parsed.is_empty() || out.status.code() == Some(0) || out.status.code() == Some(1) {
+    if !parsed.is_empty() || out.status.code() == Some(0) {
+        return Ok(parsed);
+    }
+    if out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).trim().is_empty() {
         return Ok(parsed);
     }
     Err(format_cmd_error("bun", &out))
 }
 
-fn scan_cargo_global(cargo_bin: &Path) -> Vec<RawCandidate> {
+fn crates_io_sparse_url(crate_name: &str) -> String {
+    let low = crate_name.to_ascii_lowercase();
+    match low.len() {
+        1 => format!("https://index.crates.io/1/{low}"),
+        2 => format!("https://index.crates.io/2/{low}"),
+        3 => format!("https://index.crates.io/3/{}/{low}", &low[..1]),
+        _ => format!("https://index.crates.io/{}/{}/{low}", &low[..2], &low[2..4]),
+    }
+}
+
+fn fetch_crates_io_latest(curl: &Path, crate_name: &str) -> Option<String> {
+    let url = crates_io_sparse_url(crate_name);
+    let out = run_low_prio_bounded(
+        curl,
+        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "5", &url],
+        None,
+        6,
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    let mut best: Option<String> = None;
+    for line in body.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v.get("yanked").and_then(|y| y.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let Some(vers) = v.get("vers").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        // Skip pre-release versions
+        if vers.contains('-') {
+            continue;
+        }
+        if best
+            .as_deref()
+            .is_none_or(|cur_best| crate::util::is_newer_version(cur_best, vers))
+        {
+            best = Some(vers.to_string());
+        }
+    }
+    best
+}
+
+fn scan_cargo_global(cargo_bin: &Path) -> Result<Vec<RawCandidate>, String> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let crates2 = home.join(".cargo/.crates2.json");
     let Ok(txt) = fs::read_to_string(&crates2) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let installed = parse_cargo_crates2_json(&txt);
-    let mut out = Vec::new();
-    for (crate_name, cur_ver) in installed.into_iter().take(60) {
-        if let Ok(res) = run_low_prio_bounded(cargo_bin, &["search", &crate_name, "--limit", "1"], None, 6) {
-            if res.status.success() {
-                if let Some(latest) = parse_cargo_search_version(&String::from_utf8_lossy(&res.stdout), &crate_name) {
-                    if crate::antigravity::is_newer_semver(&cur_ver, &latest) {
-                        out.push(RawCandidate::new(
+    if installed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let curl = find_in_path("curl");
+    let queue = Mutex::new(installed.into_iter().take(60).collect::<VecDeque<_>>());
+    let out = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let q = &queue;
+            let o = &out;
+            let curl_ref = &curl;
+            scope.spawn(move || loop {
+                let Some((crate_name, cur_ver)) = q.lock().unwrap().pop_front() else {
+                    break;
+                };
+                let latest = if let Some(c) = curl_ref {
+                    fetch_crates_io_latest(c, &crate_name)
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    run_low_prio_bounded(cargo_bin, &["search", &crate_name, "--limit", "1"], None, 6)
+                        .ok()
+                        .filter(|r| r.status.success())
+                        .and_then(|r| parse_cargo_search_version(&String::from_utf8_lossy(&r.stdout), &crate_name))
+                });
+                if let Some(latest) = latest
+                    && crate::util::is_newer_version(&cur_ver, &latest) {
+                        o.lock().unwrap().push(RawCandidate::new(
                             "cargo",
                             "developer",
                             Some("rust".into()),
@@ -1170,11 +1072,10 @@ fn scan_cargo_global(cargo_bin: &Path) -> Vec<RawCandidate> {
                             true,
                         ));
                     }
-                }
-            }
+            });
         }
-    }
-    out
+    });
+    Ok(out.into_inner().unwrap())
 }
 
 pub fn parse_uv_tool_list(stdout: &str) -> Vec<(String, String)> {
@@ -1195,59 +1096,83 @@ pub fn parse_uv_tool_list(stdout: &str) -> Vec<(String, String)> {
     out
 }
 
-fn fetch_pypi_latest_version(curl: &Path, pkg: &str) -> Option<String> {
-    let url = format!("https://pypi.org/pypi/{pkg}/json");
-    let out = run_low_prio_bounded(
-        curl,
-        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "5", &url],
-        None,
-        6,
-    )
-    .ok()?;
-    if !out.status.success() {
-        return None;
+fn parse_pypi_latest_from_json(body: &str, include_prereleases: bool) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    if let Some(releases) = val.get("releases").and_then(|r| r.as_object()) {
+        let mut versions: Vec<&str> = releases
+            .iter()
+            .filter_map(|(ver, files)| {
+                let arr = files.as_array()?;
+                if arr.is_empty() {
+                    return None;
+                }
+                let all_yanked = arr.iter().all(|f| f.get("yanked").and_then(|y| y.as_bool()).unwrap_or(false));
+                if all_yanked {
+                    return None;
+                }
+                if !include_prereleases
+                    && let Some(pv) = crate::version::ParsedVersion::parse(ver)
+                        && pv.pre.is_some() {
+                            return None;
+                        }
+                Some(ver.as_str())
+            })
+            .collect();
+        versions.sort_by(|a, b| crate::version::compare_versions(a, b));
+        if let Some(&best) = versions.last() {
+            return Some(best.to_string());
+        }
     }
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     val.get("info")
         .and_then(|i| i.get("version"))
         .and_then(|v| v.as_str())
         .map(str::to_string)
 }
 
-fn scan_uv_tools(uv_bin: &Path) -> Result<Vec<RawCandidate>, String> {
+fn scan_uv_tools(uv_bin: &Path, include_prereleases: bool) -> Result<Vec<RawCandidate>, String> {
     let out = run_low_prio_bounded(uv_bin, &["tool", "list"], None, 8).map_err(|e| format!("uv: {e}"))?;
     if !out.status.success() {
         return Err(format_cmd_error("uv", &out));
     }
-    let tools = parse_uv_tool_list(&String::from_utf8_lossy(&out.stdout));
+    let tools: Vec<(String, String)> = parse_uv_tool_list(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .take(40)
+        .collect();
     if tools.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(curl) = find_in_path("curl") else {
-        return Ok(Vec::new());
-    };
+    let urls: Vec<String> = tools
+        .iter()
+        .filter_map(|(pkg, _)| {
+            let base = pkg.split('[').next().unwrap_or(pkg).trim();
+            (!base.is_empty()).then(|| format!("https://pypi.org/pypi/{base}/json"))
+        })
+        .collect();
+    let responses = crate::http::http_get_batch(&urls, 6, 1800, 5);
     let mut cands = Vec::new();
-    for (pkg, cur_ver) in tools.into_iter().take(40) {
-        if let Some(latest) = fetch_pypi_latest_version(&curl, &pkg) {
-            if crate::antigravity::is_newer_semver(&cur_ver, &latest) {
-                cands.push(RawCandidate::new(
-                    "uv",
-                    "developer",
-                    Some("python".into()),
-                    pkg,
-                    "uv izole Python CLI aracı",
-                    cur_ver,
-                    latest,
-                    0,
-                    true,
-                ));
-            }
-        }
+    for (pkg, cur_ver) in tools {
+        let base = pkg.split('[').next().unwrap_or(&pkg).trim();
+        let url = format!("https://pypi.org/pypi/{base}/json");
+        if let Some(body) = responses.get(&url)
+            && let Some(latest) = parse_pypi_latest_from_json(body, include_prereleases)
+                && crate::util::is_newer_version(&cur_ver, &latest) {
+                    cands.push(RawCandidate::new(
+                        "uv",
+                        "developer",
+                        Some("python".into()),
+                        pkg,
+                        "uv izole Python CLI aracı",
+                        cur_ver,
+                        latest,
+                        0,
+                        true,
+                    ));
+                }
     }
     Ok(cands)
 }
 
-fn scan_pipx_tools(pipx_bin: &Path) -> Result<Vec<RawCandidate>, String> {
+fn scan_pipx_tools(pipx_bin: &Path, include_prereleases: bool) -> Result<Vec<RawCandidate>, String> {
     let out = run_low_prio_bounded(pipx_bin, &["list", "--json"], None, 8).map_err(|e| format!("pipx: {e}"))?;
     if !out.status.success() {
         return Err(format_cmd_error("pipx", &out));
@@ -1258,10 +1183,7 @@ fn scan_pipx_tools(pipx_bin: &Path) -> Result<Vec<RawCandidate>, String> {
     let Some(venvs) = val.get("venvs").and_then(|v| v.as_object()) else {
         return Ok(Vec::new());
     };
-    let Some(curl) = find_in_path("curl") else {
-        return Ok(Vec::new());
-    };
-    let mut cands = Vec::new();
+    let mut items: Vec<(String, String)> = Vec::new();
     for (name, info) in venvs.iter().take(40) {
         let cur_ver = info
             .get("metadata")
@@ -1269,24 +1191,36 @@ fn scan_pipx_tools(pipx_bin: &Path) -> Result<Vec<RawCandidate>, String> {
             .and_then(|p| p.get("package_version"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if cur_ver.is_empty() {
-            continue;
+        if !cur_ver.is_empty() {
+            items.push((name.clone(), cur_ver.to_string()));
         }
-        if let Some(latest) = fetch_pypi_latest_version(&curl, name) {
-            if crate::antigravity::is_newer_semver(cur_ver, &latest) {
-                cands.push(RawCandidate::new(
-                    "pipx",
-                    "developer",
-                    Some("python".into()),
-                    name.clone(),
-                    "pipx Python CLI uygulaması",
-                    cur_ver,
-                    latest,
-                    0,
-                    true,
-                ));
-            }
-        }
+    }
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let urls: Vec<String> = items
+        .iter()
+        .map(|(n, _)| format!("https://pypi.org/pypi/{n}/json"))
+        .collect();
+    let responses = crate::http::http_get_batch(&urls, 6, 1800, 5);
+    let mut cands = Vec::new();
+    for (name, cur_ver) in items {
+        let url = format!("https://pypi.org/pypi/{name}/json");
+        if let Some(body) = responses.get(&url)
+            && let Some(latest) = parse_pypi_latest_from_json(body, include_prereleases)
+                && crate::util::is_newer_version(&cur_ver, &latest) {
+                    cands.push(RawCandidate::new(
+                        "pipx",
+                        "developer",
+                        Some("python".into()),
+                        name,
+                        "pipx Python CLI uygulaması",
+                        cur_ver,
+                        latest,
+                        0,
+                        true,
+                    ));
+                }
     }
     Ok(cands)
 }
@@ -1309,105 +1243,115 @@ pub fn parse_dotnet_tool_list(stdout: &str) -> Vec<(String, String)> {
 fn scan_dotnet_global(dotnet_bin: &Path) -> Result<Vec<RawCandidate>, String> {
     let out = run_low_prio_bounded(dotnet_bin, &["tool", "list", "-g"], None, 8).map_err(|e| format!("dotnet: {e}"))?;
     if !out.status.success() {
-        return Ok(Vec::new());
+        return Err(format_cmd_error("dotnet", &out));
     }
-    let tools = parse_dotnet_tool_list(&String::from_utf8_lossy(&out.stdout));
+    let tools: Vec<(String, String)> = parse_dotnet_tool_list(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .take(30)
+        .collect();
     if tools.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(curl) = find_in_path("curl") else {
-        return Ok(Vec::new());
-    };
+    let urls: Vec<String> = tools
+        .iter()
+        .map(|(id, _)| format!("https://api.nuget.org/v3-flatcontainer/{}/index.json", id.to_ascii_lowercase()))
+        .collect();
+    let responses = crate::http::http_get_batch(&urls, 6, 1800, 5);
     let mut cands = Vec::new();
-    for (id, cur_ver) in tools.into_iter().take(30) {
+    for (id, cur_ver) in tools {
         let url = format!("https://api.nuget.org/v3-flatcontainer/{}/index.json", id.to_ascii_lowercase());
-        if let Ok(res) = run_low_prio_bounded(&curl, &["-fsSL", "--max-time", "5", &url], None, 6) {
-            if res.status.success() {
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout) {
-                    if let Some(latest) = val
-                        .get("versions")
-                        .and_then(|v| v.as_array())
-                        .and_then(|arr| {
-                            arr.iter()
-                                .filter_map(|x| x.as_str())
-                                .filter(|s| !s.contains('-'))
-                                .last()
-                        })
-                    {
-                        if crate::antigravity::is_newer_semver(&cur_ver, latest) {
-                            cands.push(RawCandidate::new(
-                                "dotnet",
-                                "developer",
-                                Some("dotnet".into()),
-                                id,
-                                ".NET global CLI aracı",
-                                cur_ver,
-                                latest,
-                                0,
-                                true,
-                            ));
-                        }
+        if let Some(body) = responses.get(&url)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+                let mut stable_vers: Vec<&str> = val
+                    .get("versions")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .filter(|s| !s.contains('-'))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                stable_vers.sort_by(|a, b| crate::version::compare_versions(a, b));
+                if let Some(&latest) = stable_vers.last()
+                    && crate::util::is_newer_version(&cur_ver, latest) {
+                        cands.push(RawCandidate::new(
+                            "dotnet",
+                            "developer",
+                            Some("dotnet".into()),
+                            id,
+                            ".NET global CLI aracı",
+                            cur_ver,
+                            latest,
+                            0,
+                            true,
+                        ));
                     }
-                }
             }
-        }
     }
     Ok(cands)
 }
 
 /// Read-only Widevine CDM version check (never invokes mutating `helium-widevine-update` during scan!).
-fn scan_widevine_readonly() -> Vec<RawCandidate> {
+fn scan_widevine_readonly() -> Result<Vec<RawCandidate>, String> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let mut manifest_paths = vec![
-        home.join(".local/lib/WidevineCdm/manifest.json"),
-        home.join(".local/share/helium-widevine/WidevineCdm/manifest.json"),
-        PathBuf::from("/opt/helium-browser-bin/WidevineCdm/manifest.json"),
-    ];
-    if let Ok(rd) = fs::read_dir(home.join(".config/net.imput.helium/WidevineCdm")) {
-        for e in rd.flatten() {
-            manifest_paths.push(e.path().join("_platform_specific/linux_x64/manifest.json"));
-            manifest_paths.push(e.path().join("manifest.json"));
+    let arch_plat = if std::env::consts::ARCH == "aarch64" { "linux_arm64" } else { "linux_x64" };
+    let has_helium_updater = find_user_tool("helium-widevine-update").is_some();
+    let mut manifest_paths = Vec::new();
+    if has_helium_updater {
+        if let Ok(rd) = fs::read_dir(home.join(".config/net.imput.helium/WidevineCdm")) {
+            for e in rd.flatten() {
+                manifest_paths.push(e.path().join(format!("_platform_specific/{arch_plat}/manifest.json")));
+                manifest_paths.push(e.path().join("manifest.json"));
+            }
+        }
+        manifest_paths.push(home.join(".local/share/helium-widevine/WidevineCdm/manifest.json"));
+        manifest_paths.push(PathBuf::from("/opt/helium-browser-bin/WidevineCdm/manifest.json"));
+    } else {
+        manifest_paths.push(home.join(".local/lib/WidevineCdm/manifest.json"));
+        manifest_paths.push(home.join(".local/share/helium-widevine/WidevineCdm/manifest.json"));
+        manifest_paths.push(PathBuf::from("/opt/helium-browser-bin/WidevineCdm/manifest.json"));
+        if let Ok(rd) = fs::read_dir(home.join(".config/net.imput.helium/WidevineCdm")) {
+            for e in rd.flatten() {
+                manifest_paths.push(e.path().join(format!("_platform_specific/{arch_plat}/manifest.json")));
+                manifest_paths.push(e.path().join("manifest.json"));
+            }
         }
     }
 
     let mut installed_ver: Option<String> = None;
     for mp in manifest_paths {
-        if let Ok(txt) = fs::read_to_string(&mp) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) {
-                if let Some(v) = val.get("version").and_then(|x| x.as_str()) {
+        if let Ok(txt) = fs::read_to_string(&mp)
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt)
+                && let Some(v) = val.get("version").and_then(|x| x.as_str()) {
                     installed_ver = Some(v.to_string());
                     break;
                 }
-            }
-        }
     }
     let Some(cur_ver) = installed_ver else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(curl) = find_in_path("curl") else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let Ok(res) = run_low_prio_bounded(
+    let res = run_low_prio_bounded(
         &curl,
         &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "5", "https://dl.google.com/widevine-cdm/versions.txt"],
         None,
         6,
-    ) else {
-        return Vec::new();
-    };
+    )
+    .map_err(|e| format!("widevine: {e}"))?;
     if !res.status.success() {
-        return Vec::new();
+        return Err(format_cmd_error("widevine", &res));
     }
     let latest = String::from_utf8_lossy(&res.stdout)
         .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .last()
+        .map(str::trim).rfind(|l| !l.is_empty())
         .unwrap_or("")
         .to_string();
-    if !latest.is_empty() && crate::antigravity::is_newer_semver(&cur_ver, &latest) {
+    if !latest.is_empty() && crate::util::is_newer_version(&cur_ver, &latest) {
         let mut c = RawCandidate::new(
             "widevine",
             "application",
@@ -1420,9 +1364,9 @@ fn scan_widevine_readonly() -> Vec<RawCandidate> {
             true,
         );
         c.preferred_name = Some("Widevine CDM".to_string());
-        return vec![c];
+        return Ok(vec![c]);
     }
-    Vec::new()
+    Ok(Vec::new())
 }
 
 pub fn parse_gnome_extensions_update_info(
@@ -1473,6 +1417,9 @@ fn percent_encode_query_val(s: &str) -> String {
 }
 
 fn scan_gnome_extensions() -> Result<Vec<RawCandidate>, String> {
+    if find_in_path("gnome-extensions").is_none() {
+        return Ok(Vec::new());
+    }
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Ok(Vec::new());
     };
@@ -1480,17 +1427,7 @@ fn scan_gnome_extensions() -> Result<Vec<RawCandidate>, String> {
     if !ext_dir.is_dir() {
         return Ok(Vec::new());
     }
-    let shell_bin = find_in_path("gnome-shell");
-    let shell_ver = shell_bin
-        .and_then(|b| run_low_prio_bounded(&b, &["--version"], None, 3).ok())
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .last()
-                .map(|s| s.split('.').next().unwrap_or(s).to_string())
-        })
-        .unwrap_or_else(|| "49".to_string());
+    let shell_ver = crate::util::detect_gnome_shell_major();
 
     let mut installed_payload = serde_json::Map::new();
     let mut meta_map: HashMap<String, (String, String)> = HashMap::new();
@@ -1510,7 +1447,10 @@ fn scan_gnome_extensions() -> Result<Vec<RawCandidate>, String> {
             if uuid.ends_with("@local") {
                 continue;
             }
-            let Some(ver_num) = val.get("version").and_then(|v| v.as_u64()) else {
+            let Some(ver_num) = val
+                .get("version")
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok())))
+            else {
                 continue;
             };
             let name = val
@@ -1593,56 +1533,52 @@ fn scan_aur_out_of_date() -> Vec<(String, String, String)> {
     if local_pkgs.is_empty() {
         return Vec::new();
     }
-    let query: String = local_pkgs
-        .iter()
-        .take(50)
-        .map(|(n, _)| format!("arg[]={}", percent_encode_query_val(n)))
-        .collect::<Vec<_>>()
-        .join("&");
-    let url = format!("https://aur.archlinux.org/rpc/v5/info?{query}");
-    let Ok(res) = run_low_prio_bounded(
-        &curl,
-        &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "6", &url],
-        None,
-        7,
-    ) else {
-        return Vec::new();
-    };
-    if !res.status.success() {
-        return Vec::new();
-    }
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout) else {
-        return Vec::new();
-    };
     let mut aur_map: HashMap<String, (String, bool)> = HashMap::new();
-    if let Some(arr) = val.get("results").and_then(|r| r.as_array()) {
-        for r in arr {
-            if let (Some(n), Some(v)) = (
-                r.get("Name").and_then(|x| x.as_str()),
-                r.get("Version").and_then(|x| x.as_str()),
-            ) {
-                let ood = r.get("OutOfDate").is_some_and(|x| !x.is_null());
-                aur_map.insert(n.to_string(), (v.to_string(), ood));
+    for chunk in local_pkgs.chunks(50) {
+        let query: String = chunk
+            .iter()
+            .map(|(n, _)| format!("arg[]={}", percent_encode_query_val(n)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let url = format!("https://aur.archlinux.org/rpc/v5/info?{query}");
+        let Ok(res) = run_low_prio_bounded(
+            &curl,
+            &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "6", &url],
+            None,
+            7,
+        ) else {
+            continue;
+        };
+        if !res.status.success() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout) else {
+            continue;
+        };
+        if let Some(arr) = val.get("results").and_then(|r| r.as_array()) {
+            for r in arr {
+                if let (Some(n), Some(v)) = (
+                    r.get("Name").and_then(|x| x.as_str()),
+                    r.get("Version").and_then(|x| x.as_str()),
+                ) {
+                    let ood = r.get("OutOfDate").is_some_and(|x| !x.is_null());
+                    aur_map.insert(n.to_string(), (v.to_string(), ood));
+                }
             }
         }
     }
     let mut out = Vec::new();
     for (name, cur) in local_pkgs {
-        if let Some((aur_v, ood)) = aur_map.get(&name) {
-            if *ood {
+        if let Some((aur_v, ood)) = aur_map.get(&name)
+            && *ood {
                 out.push((name, cur, aur_v.clone()));
             }
-        }
     }
     out
 }
 
 fn assets_config_default_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("refit").join("assets.json")
+    crate::paths::default_assets_path()
 }
 
 /// Runs a full parallel read-only scan using the user's saved `RefitSettings` (`~/.config/refit/settings.json`).
@@ -1653,108 +1589,109 @@ fn scan_antigravity_updates() -> Result<Vec<RawCandidate>, String> {
     let mut out_items = Vec::new();
     let mut errs = Vec::new();
 
-    // 1. Antigravity 2.0 Desktop App (directory, dpkg .deb, or AppImage — x86_64 & aarch64)
-    if let Some(install) = crate::antigravity::detect_antigravity_app() {
-        let manifest_url = crate::antigravity::manifest_url_for_arch();
-        let res = run_low_prio_bounded(
-            &curl,
-            &[
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--max-time",
-                "8",
-                "-H",
-                "x-app-version: 0.0.0",
-                &manifest_url,
-            ],
-            None,
-            10,
-        );
-        match res {
-            Ok(out) if out.status.success() => {
-                let yaml = String::from_utf8_lossy(&out.stdout);
-                if let Some(manifest) = crate::antigravity::parse_manifest(&yaml) {
-                    if crate::antigravity::is_newer_semver(install.version(), &manifest.version) {
-                        let size_bytes = manifest.estimated_download_bytes(&install);
+    std::thread::scope(|s| {
+        let h_app = s.spawn(|| -> (Option<RawCandidate>, Option<String>) {
+            let Some(install) = crate::antigravity::detect_antigravity_app() else {
+                return (None, None);
+            };
+            let manifest_url = crate::antigravity::manifest_url_for_arch();
+            let res = run_low_prio_bounded(
+                &curl,
+                &[
+                    "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--max-time",
+                    "8",
+                    "-H",
+                    "x-app-version: 0.0.0",
+                    &manifest_url,
+                ],
+                None,
+                10,
+            );
+            match res {
+                Ok(out) if out.status.success() => {
+                    let yaml = String::from_utf8_lossy(&out.stdout);
+                    if let Some(manifest) = crate::antigravity::parse_manifest(&yaml)
+                        && crate::antigravity::is_newer_semver(install.version(), &manifest.version) {
+                            let size_bytes = manifest.estimated_download_bytes(&install);
+                            let mut c = RawCandidate::new(
+                                "antigravity",
+                                "application",
+                                Some("antigravity".into()),
+                                "antigravity-app",
+                                install.summary(),
+                                install.version().to_string(),
+                                manifest.version,
+                                size_bytes,
+                                true,
+                            );
+                            c.preferred_name = Some("Antigravity 2.0".to_string());
+                            return (Some(c), None);
+                        }
+                    (None, None)
+                }
+                Ok(out) => (None, Some(format_cmd_error("antigravity-app", &out))),
+                Err(e) => (None, Some(format!("antigravity-app: {e}"))),
+            }
+        });
+
+        let h_cli = s.spawn(|| -> (Option<RawCandidate>, Option<String>) {
+            let Some(agy_bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) else {
+                return (None, None);
+            };
+            let Ok(ver_out) = run_low_prio_bounded(&agy_bin, &["--version"], None, 4) else {
+                return (None, None);
+            };
+            if !ver_out.status.success() {
+                return (None, None);
+            }
+            let raw_ver = String::from_utf8_lossy(&ver_out.stdout);
+            let cur_cli_ver = crate::antigravity::parse_cli_version_banner(&raw_ver)
+                .unwrap_or_else(|| raw_ver.lines().next().unwrap_or("").trim().trim_start_matches('v').to_string());
+            if cur_cli_ver.is_empty() {
+                return (None, None);
+            }
+            if let Some(body) = crate::http::http_get_cached(crate::antigravity::CLI_UPDATER_URL, 1800, false, 8, None)
+                && let Some(latest_cli) = crate::antigravity::parse_cli_version_banner(&body)
+                    && crate::antigravity::is_newer_semver(&cur_cli_ver, &latest_cli) {
                         let mut c = RawCandidate::new(
                             "antigravity",
-                            "application",
+                            "developer",
                             Some("antigravity".into()),
-                            "antigravity-app",
-                            install.summary(),
-                            install.version().to_string(),
-                            manifest.version,
-                            size_bytes,
+                            "antigravity-cli",
+                            "Google Antigravity komut satırı arayüzü (agy)",
+                            cur_cli_ver,
+                            latest_cli,
+                            0,
                             true,
                         );
-                        c.preferred_name = Some("Antigravity 2.0".to_string());
-                        out_items.push(c);
+                        c.preferred_name = Some("Antigravity CLI (agy)".to_string());
+                        return (Some(c), None);
                     }
-                }
-            }
-            Ok(out) => errs.push(format_cmd_error("antigravity-app", &out)),
-            Err(e) => errs.push(format!("antigravity-app: {e}")),
-        }
-    }
+            (None, None)
+        });
 
-    // 2. Antigravity CLI (agy)
-    if let Some(agy_bin) = find_user_tool("agy").or_else(|| find_in_path("agy")) {
-        if let Ok(ver_out) = run_low_prio_bounded(&agy_bin, &["--version"], None, 4) {
-            if ver_out.status.success() {
-                let cur_cli_ver = String::from_utf8_lossy(&ver_out.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_start_matches('v')
-                    .to_string();
-                if !cur_cli_ver.is_empty() {
-                    let res = run_low_prio_bounded(
-                        &curl,
-                        &[
-                            "-fsSL",
-                            "--proto",
-                            "=https",
-                            "--proto-redir",
-                            "=https",
-                            "--max-time",
-                            "8",
-                            crate::antigravity::CLI_UPDATER_URL,
-                        ],
-                        None,
-                        10,
-                    );
-                    match res {
-                        Ok(out) if out.status.success() => {
-                            let body = String::from_utf8_lossy(&out.stdout);
-                            if let Some(latest_cli) = crate::antigravity::parse_cli_version_banner(&body) {
-                                if crate::antigravity::is_newer_semver(&cur_cli_ver, &latest_cli) {
-                                    let mut c = RawCandidate::new(
-                                        "antigravity",
-                                        "developer",
-                                        Some("antigravity".into()),
-                                        "antigravity-cli",
-                                        "Google Antigravity komut satırı arayüzü (agy)",
-                                        cur_cli_ver,
-                                        latest_cli,
-                                        0,
-                                        true,
-                                    );
-                                    c.preferred_name = Some("Antigravity CLI (agy)".to_string());
-                                    out_items.push(c);
-                                }
-                            }
-                        }
-                        Ok(out) => errs.push(format_cmd_error("antigravity-cli", &out)),
-                        Err(e) => errs.push(format!("antigravity-cli: {e}")),
-                    }
-                }
+        if let Ok((cand, err)) = h_app.join() {
+            if let Some(c) = cand {
+                out_items.push(c);
+            }
+            if let Some(e) = err {
+                errs.push(e);
             }
         }
-    }
+        if let Ok((cand, err)) = h_cli.join() {
+            if let Some(c) = cand {
+                out_items.push(c);
+            }
+            if let Some(e) = err {
+                errs.push(e);
+            }
+        }
+    });
 
     if out_items.is_empty() && !errs.is_empty() {
         Err(errs.join("; "))
@@ -1763,17 +1700,33 @@ fn scan_antigravity_updates() -> Result<Vec<RawCandidate>, String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanScope {
+    Full,
+    UpdatesOnly,
+    Providers(HashSet<String>),
+}
+
 pub fn scan_all(user_overrides: &HashMap<String, String>) -> UpdateSnapshot {
     let settings = RefitSettings::load();
     scan_all_with_settings(user_overrides, &settings)
 }
 
-/// Runs a bounded-concurrency, idle-priority scan across all enabled & detected providers (39 supported),
+/// Runs a bounded-concurrency, idle-priority scan across all enabled & detected providers,
 /// plus active desktop icon/cursor/theme/font updates, wired/wireless/Bluetooth hardware & drivers, and System Harmony.
 pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings: &RefitSettings) -> UpdateSnapshot {
+    scan_all_scoped(user_overrides, settings, ScanScope::Full, None)
+}
+
+pub fn scan_all_scoped(
+    user_overrides: &HashMap<String, String>,
+    settings: &RefitSettings,
+    scope: ScanScope,
+    previous: Option<&UpdateSnapshot>,
+) -> UpdateSnapshot {
     let t0 = Instant::now();
     let preflight = run_preflight();
-    let icon_resolver = IconResolver::build();
+    let icon_resolver = IconResolver::build_cached();
     let ignored_pacman = read_pacman_ignores();
     let provider_catalog = probe_all_providers(settings);
 
@@ -1786,198 +1739,35 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     type TaskFn = Box<dyn FnOnce() -> Result<Vec<RawCandidate>, String> + Send>;
     let mut tasks: VecDeque<TaskFn> = VecDeque::new();
 
-    let is_active = |id: &str| provider_catalog.iter().any(|p| p.id == id && p.detected && p.enabled);
+    let filter_set = match &scope {
+        ScanScope::Providers(set) => Some(set),
+        _ => None,
+    };
+    let is_active = |id: &str| {
+        provider_catalog.iter().any(|p| p.id == id && p.detected && p.enabled)
+            && filter_set.is_none_or(|s| s.contains(id))
+    };
 
-    // 1. Primary OS Provider (strictly deduplicated across all 15 OS managers)
+    // 1. Primary OS Provider (Arch / CachyOS pacman)
     if is_active("pacman") {
         if let Some(bin) = find_in_path("checkupdates") {
             tasks.push_back(Box::new(move || match run_low_prio_bounded(&bin, &[], None, 25) {
                 Ok(out) if out.status.code() == Some(0) || out.status.code() == Some(2) => {
                     Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), "pacman"))
                 }
-                Ok(out) => {
-                    if let Some(pac) = find_in_path("pacman") {
-                        if let Ok(fb) = run_low_prio_bounded(&pac, &["-Qu"], None, 8) {
-                            if fb.status.code() == Some(0)
-                                || (fb.status.code() == Some(1) && fb.stderr.is_empty())
-                            {
-                                return Ok(parse_pacman_like(&String::from_utf8_lossy(&fb.stdout), "pacman"));
-                            }
-                        }
-                    }
-                    Err(format_cmd_error("pacman", &out))
-                }
+                Ok(out) => Err(format_cmd_error("pacman (checkupdates)", &out)),
                 Err(e) => Err(format!("pacman: {e}")),
             }));
         } else if let Some(pac) = find_in_path("pacman") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&pac, &["-Qu"], None, 10).map_err(|e| format!("pacman: {e}"))?;
-                if out.status.code() == Some(0) || (out.status.code() == Some(1) && out.stderr.is_empty()) {
+                if out.status.code() == Some(0)
+                    || (out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).trim().is_empty())
+                {
                     Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), "pacman"))
                 } else {
                     Err(format_cmd_error("pacman", &out))
                 }
-            }));
-        }
-    } else if is_active("rpm-ostree") {
-        if let Some(bin) = find_in_path("rpm-ostree") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["upgrade", "--check"], None, 25)
-                    .map_err(|e| format!("rpm-ostree: {e}"))?;
-                if !matches!(out.status.code(), Some(0) | Some(77)) {
-                    return Err(format_cmd_error("rpm-ostree", &out));
-                }
-                if String::from_utf8_lossy(&out.stdout).contains("AvailableUpdate") {
-                    Ok(vec![RawCandidate::new(
-                        "rpm-ostree",
-                        "system",
-                        None,
-                        "ostree-system-image",
-                        "Atomik işletim sistemi imajı güncellemesi",
-                        "current",
-                        "available",
-                        0,
-                        false,
-                    )])
-                } else {
-                    Ok(Vec::new())
-                }
-            }));
-        }
-    } else if is_active("bootc") {
-        if let Some(bin) = find_in_path("bootc") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["upgrade", "--check"], None, 20)
-                    .map_err(|e| format!("bootc: {e}"))?;
-                if !out.status.success() {
-                    return Err(format_cmd_error("bootc", &out));
-                }
-                let s = String::from_utf8_lossy(&out.stdout);
-                if s.contains("Update available") || s.contains("Queued") {
-                    Ok(vec![RawCandidate::new(
-                        "bootc",
-                        "system",
-                        None,
-                        "bootc-container-image",
-                        "OCI işletim sistemi konteyneri güncellemesi",
-                        "current",
-                        "available",
-                        0,
-                        false,
-                    )])
-                } else {
-                    Ok(Vec::new())
-                }
-            }));
-        }
-    } else if is_active("dnf5") {
-        if let Some(bin) = find_in_path("dnf5") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-q", "check-upgrade"], None, 25)
-                    .map_err(|e| format!("dnf5: {e}"))?;
-                if !matches!(out.status.code(), Some(0) | Some(100)) {
-                    return Err(format_cmd_error("dnf5", &out));
-                }
-                Ok(parse_dnf_check_upgrade(&String::from_utf8_lossy(&out.stdout), "dnf5"))
-            }));
-        }
-    } else if is_active("dnf") {
-        if let Some(bin) = find_in_path("dnf") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-q", "check-upgrade"], None, 25)
-                    .map_err(|e| format!("dnf: {e}"))?;
-                if !matches!(out.status.code(), Some(0) | Some(100)) {
-                    return Err(format_cmd_error("dnf", &out));
-                }
-                Ok(parse_dnf_check_upgrade(&String::from_utf8_lossy(&out.stdout), "dnf"))
-            }));
-        }
-    } else if is_active("apt") {
-        if let Some(bin) = find_in_path("apt") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["list", "--upgradable"], None, 20)
-                    .map_err(|e| format!("apt: {e}"))?;
-                if !out.status.success() {
-                    return Err(format_cmd_error("apt", &out));
-                }
-                Ok(parse_apt_upgradable(&String::from_utf8_lossy(&out.stdout)))
-            }));
-        }
-    } else if is_active("zypper") {
-        if let Some(bin) = find_in_path("zypper") {
-            let rolling = is_opensuse_rolling();
-            tasks.push_back(Box::new(move || {
-                let args: &[&str] = if rolling {
-                    &["--non-interactive", "--xmlout", "dup", "--dry-run"]
-                } else {
-                    &["--non-interactive", "--xmlout", "list-updates"]
-                };
-                let out = run_low_prio_bounded(&bin, args, None, 25)
-                    .map_err(|e| format!("zypper: {e}"))?;
-                if !matches!(out.status.code(), Some(0) | Some(100)) {
-                    return Err(format_cmd_error("zypper", &out));
-                }
-                Ok(parse_zypper_xml(&String::from_utf8_lossy(&out.stdout)))
-            }));
-        }
-    } else if is_active("xbps") {
-        if let Some(bin) = find_in_path("xbps-install") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-Mun"], None, 20)
-                    .map_err(|e| format!("xbps: {e}"))?;
-                if !out.status.success() {
-                    return Err(format_cmd_error("xbps", &out));
-                }
-                Ok(parse_xbps_updates(&String::from_utf8_lossy(&out.stdout)))
-            }));
-        }
-    } else if is_active("apk") {
-        if let Some(bin) = find_user_tool("apk") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["list", "-u"], None, 15)
-                    .map_err(|e| format!("apk: {e}"))?;
-                if !out.status.success() {
-                    return Err(format_cmd_error("apk", &out));
-                }
-                Ok(parse_apk_updates(&String::from_utf8_lossy(&out.stdout)))
-            }));
-        }
-    } else if is_active("eopkg") {
-        if let Some(bin) = find_in_path("eopkg") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["lu", "-N"], None, 20)
-                    .map_err(|e| format!("eopkg: {e}"))?;
-                if !out.status.success() {
-                    return Err(format_cmd_error("eopkg", &out));
-                }
-                let mut list = Vec::new();
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((pkg, rest)) = line.split_once(" - ") {
-                        list.push(RawCandidate::new(
-                            "eopkg",
-                            "system",
-                            None,
-                            pkg.trim(),
-                            rest.trim(),
-                            "installed",
-                            "available",
-                            0,
-                            false,
-                        ));
-                    }
-                }
-                Ok(list)
-            }));
-        }
-    } else if is_active("emerge") {
-        if let Some(bin) = find_in_path("emerge") {
-            tasks.push_back(Box::new(move || {
-                let out = run_low_prio_bounded(&bin, &["-puDN", "--color=n", "@world"], None, 35)
-                    .map_err(|e| format!("emerge: {e}"))?;
-                if !out.status.success() {
-                    return Err(format_cmd_error("emerge", &out));
-                }
-                Ok(parse_emerge_pretend(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
     }
@@ -1985,49 +1775,38 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     // 2. AUR (deduplicated: first enabled of paru / yay / pikaur)
     let check_aur_devel = settings.check_aur_devel;
     for aur_name in ["paru", "yay", "pikaur"] {
-        if is_active(aur_name) {
-            if let Some(bin) = find_in_path(aur_name) {
+        if is_active(aur_name)
+            && let Some(bin) = find_in_path(aur_name) {
                 tasks.push_back(Box::new(move || {
-                    let out = run_low_prio_bounded(&bin, &["-Qua"], None, 18)
+                    let args: &[&str] = if check_aur_devel && matches!(aur_name, "paru" | "yay") {
+                        &["-Qua", "--devel"]
+                    } else {
+                        &["-Qua"]
+                    };
+                    let out = run_low_prio_bounded(&bin, args, None, 22)
                         .map_err(|e| format!("{aur_name}: {e}"))?;
-                    // Arch AUR helpers exit 1 with empty stderr when 0 AUR updates exist.
-                    let mut combined = if out.status.code() == Some(0)
+                    if out.status.code() == Some(0)
                         || (out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).trim().is_empty())
                     {
-                        parse_pacman_like(&String::from_utf8_lossy(&out.stdout), aur_name)
+                        Ok(parse_pacman_like(&String::from_utf8_lossy(&out.stdout), aur_name))
                     } else {
-                        return Err(format_cmd_error(aur_name, &out));
-                    };
-                    if check_aur_devel && matches!(aur_name, "paru" | "yay") {
-                        if let Ok(devel_out) = run_low_prio_bounded(&bin, &["-Qua", "--devel"], None, 20) {
-                            if devel_out.status.code() == Some(0) {
-                                let mut seen: HashSet<String> = combined.iter().map(|c| c.raw_name.clone()).collect();
-                                for d in parse_pacman_like(&String::from_utf8_lossy(&devel_out.stdout), aur_name) {
-                                    if seen.insert(d.raw_name.clone()) {
-                                        combined.push(d);
-                                    }
-                                }
-                            }
-                        }
+                        Err(format_cmd_error(aur_name, &out))
                     }
-                    Ok(combined)
                 }));
                 break;
             }
-        }
     }
 
     // 3. Universal Apps & Firmware (flatpak, snap, fwupd, brew)
-    if is_active("flatpak") {
-        if let Some(bin) = find_in_path("flatpak") {
+    if is_active("flatpak")
+        && let Some(bin) = find_in_path("flatpak") {
             tasks.push_back(Box::new(move || scan_flatpak_updates(&bin)));
         }
-    }
     if is_active("snap") {
-        tasks.push_back(Box::new(|| Ok(query_snapd_socket())));
+        tasks.push_back(Box::new(query_snapd_socket));
     }
-    if is_active("fwupd") {
-        if let Some(bin) = find_in_path("fwupdmgr") {
+    if is_active("fwupd")
+        && let Some(bin) = find_in_path("fwupdmgr") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["get-updates", "--json"], None, 10)
                     .map_err(|e| format!("fwupd: {e}"))?;
@@ -2036,8 +1815,8 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                     return Err(format_cmd_error("fwupd", &out));
                 }
                 let mut list = Vec::new();
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
-                    if let Some(devs) = val.get("Devices").and_then(|d| d.as_array()) {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                    && let Some(devs) = val.get("Devices").and_then(|d| d.as_array()) {
                         for dev in devs {
                             let name = dev.get("Name").and_then(|v| v.as_str()).unwrap_or("Firmware");
                             let cur = dev.get("Version").and_then(|v| v.as_str()).unwrap_or("");
@@ -2056,57 +1835,57 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                             }
                         }
                     }
-                }
                 Ok(list)
             }));
         }
-    }
 
     // 4. Runtimes & Developer Toolchains
-    if is_active("bun") {
-        if let Some(bin) = find_user_tool("bun") {
+    if is_active("bun")
+        && let Some(bin) = find_user_tool("bun") {
             tasks.push_back(Box::new(move || scan_bun_global(&bin)));
         }
-    }
-    if is_active("npm") {
-        if let Some(bin) = find_user_tool("npm") {
+    if is_active("npm")
+        && let Some(bin) = find_user_tool("npm") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["-g", "outdated", "--json", "--long"], None, 12)
                     .map_err(|e| format!("npm: {e}"))?;
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout) {
-                    if let Some(err_obj) = val.get("error").and_then(|e| e.as_object()) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout)
+                    && let Some(err_obj) = val.get("error").and_then(|e| e.as_object()) {
                         let code = err_obj.get("code").and_then(|v| v.as_str()).unwrap_or("ERR");
                         let sum = err_obj.get("summary").and_then(|v| v.as_str()).unwrap_or("outdated failed");
                         return Err(format!("npm: {code} {sum}"));
                     }
-                }
                 if !matches!(out.status.code(), Some(0) | Some(1)) {
                     return Err(format_cmd_error("npm", &out));
                 }
                 Ok(parse_node_outdated_json(&stdout, "npm"))
             }));
         }
-    }
-    if is_active("pnpm") {
-        if let Some(bin) = find_user_tool("pnpm") {
+    if is_active("pnpm")
+        && let Some(bin) = find_user_tool("pnpm") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["-g", "outdated", "--json"], None, 12)
                     .map_err(|e| format!("pnpm: {e}"))?;
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout)
+                    && let Some(err_obj) = val.get("error").and_then(|e| e.as_object()) {
+                        let code = err_obj.get("code").and_then(|v| v.as_str()).unwrap_or("ERR");
+                        let sum = err_obj.get("summary").and_then(|v| v.as_str()).unwrap_or("outdated failed");
+                        return Err(format!("pnpm: {code} {sum}"));
+                    }
                 if !matches!(out.status.code(), Some(0) | Some(1)) {
                     return Err(format_cmd_error("pnpm", &out));
                 }
-                Ok(parse_node_outdated_json(&String::from_utf8_lossy(&out.stdout), "pnpm"))
+                Ok(parse_node_outdated_json(&stdout, "pnpm"))
             }));
         }
-    }
-    if is_active("cargo") {
-        if let Some(bin) = find_user_tool("cargo") {
-            tasks.push_back(Box::new(move || Ok(scan_cargo_global(&bin))));
+    if is_active("cargo")
+        && let Some(bin) = find_user_tool("cargo") {
+            tasks.push_back(Box::new(move || scan_cargo_global(&bin)));
         }
-    }
-    if is_active("rustup") {
-        if let Some(bin) = find_user_tool("rustup") {
+    if is_active("rustup")
+        && let Some(bin) = find_user_tool("rustup") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["check"], None, 12)
                     .map_err(|e| format!("rustup: {e}"))?;
@@ -2115,8 +1894,8 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 }
                 let mut list = Vec::new();
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((tc, rest)) = line.split_once(" - Update available : ") {
-                        if let Some((old_v, new_v)) = rest.split_once(" -> ") {
+                    if let Some((tc, rest)) = line.split_once(" - Update available : ")
+                        && let Some((old_v, new_v)) = rest.split_once(" -> ") {
                             list.push(RawCandidate::new(
                                 "rustup",
                                 "developer",
@@ -2129,14 +1908,12 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                                 true,
                             ));
                         }
-                    }
                 }
                 Ok(list)
             }));
         }
-    }
-    if is_active("brew") {
-        if let Some(bin) = find_user_tool("brew") {
+    if is_active("brew")
+        && let Some(bin) = find_user_tool("brew") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["outdated", "--json=v2"], None, 15)
                     .map_err(|e| format!("brew: {e}"))?;
@@ -2146,9 +1923,8 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 Ok(parse_brew_outdated_json(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
-    }
-    if is_active("mise") {
-        if let Some(bin) = find_user_tool("mise") {
+    if is_active("mise")
+        && let Some(bin) = find_user_tool("mise") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["outdated", "--json"], None, 10)
                     .map_err(|e| format!("mise: {e}"))?;
@@ -2158,10 +1934,9 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 Ok(parse_mise_outdated_json(&String::from_utf8_lossy(&out.stdout)))
             }));
         }
-    }
-    if is_active("composer") {
-        if let Some(bin) = find_user_tool("composer") {
-            if std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".config/composer/composer.json").is_file()) {
+    if is_active("composer")
+        && let Some(bin) = find_user_tool("composer")
+            && std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".config/composer/composer.json").is_file()) {
                 tasks.push_back(Box::new(move || {
                     let out = run_low_prio_bounded(&bin, &["global", "outdated", "--format=json"], None, 10)
                         .map_err(|e| format!("composer: {e}"))?;
@@ -2171,11 +1946,13 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                     Ok(parse_composer_outdated_json(&String::from_utf8_lossy(&out.stdout)))
                 }));
             }
-        }
-    }
-    if is_active("gem") {
-        if let Some(bin) = find_user_tool("gem") {
-            if std::env::var_os("HOME").is_some_and(|h| PathBuf::from(h).join(".local/share/gem").is_dir()) {
+    if is_active("gem")
+        && let Some(bin) = find_user_tool("gem") {
+            let has_gem_dir = std::env::var_os("HOME").is_some_and(|h| {
+                let p = PathBuf::from(h);
+                p.join(".local/share/gem").is_dir() || p.join(".gem").is_dir()
+            });
+            if has_gem_dir {
                 tasks.push_back(Box::new(move || {
                     let out = run_low_prio_bounded(&bin, &["outdated", "--user-install"], None, 10)
                         .map_err(|e| format!("gem: {e}"))?;
@@ -2186,9 +1963,8 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                 }));
             }
         }
-    }
-    if is_active("deno") {
-        if let Some(bin) = find_user_tool("deno") {
+    if is_active("deno")
+        && let Some(bin) = find_user_tool("deno") {
             tasks.push_back(Box::new(move || {
                 let out = run_low_prio_bounded(&bin, &["upgrade", "--dry-run"], None, 10)
                     .map_err(|e| format!("deno: {e}"))?;
@@ -2207,7 +1983,7 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                         .unwrap_or("latest")
                         .trim_start_matches('v')
                         .trim_end_matches('.');
-                    let cur_v = run_low_prio_bounded(&bin, &["--version"], None, 4)
+                    if let Some(cur_v) = run_low_prio_bounded(&bin, &["--version"], None, 4)
                         .ok()
                         .and_then(|o| {
                             String::from_utf8_lossy(&o.stdout)
@@ -2216,8 +1992,7 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                                 .and_then(|l| l.split_whitespace().nth(1))
                                 .map(str::to_string)
                         })
-                        .unwrap_or_else(|| "installed".to_string());
-                    if cur_v != new_v {
+                        && crate::util::is_newer_version(&cur_v, new_v) {
                         return Ok(vec![RawCandidate::new(
                             "deno",
                             "developer",
@@ -2229,12 +2004,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
                             0,
                             true,
                         )]);
-                    }
+                        }
                 }
                 Ok(Vec::new())
             }));
         }
-    }
 
     // 4b. Google Antigravity Desktop App & CLI
     if is_active("antigravity") {
@@ -2242,23 +2016,21 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     }
 
     // 4c. Python (uv, pipx), .NET (dotnet), Widevine CDM (read-only), and GNOME Shell Extensions
-    if is_active("uv") {
-        if let Some(bin) = find_user_tool("uv") {
-            tasks.push_back(Box::new(move || scan_uv_tools(&bin)));
+    let include_pre = settings.include_prereleases;
+    if is_active("uv")
+        && let Some(bin) = find_user_tool("uv") {
+            tasks.push_back(Box::new(move || scan_uv_tools(&bin, include_pre)));
         }
-    }
-    if is_active("pipx") {
-        if let Some(bin) = find_user_tool("pipx") {
-            tasks.push_back(Box::new(move || scan_pipx_tools(&bin)));
+    if is_active("pipx")
+        && let Some(bin) = find_user_tool("pipx") {
+            tasks.push_back(Box::new(move || scan_pipx_tools(&bin, include_pre)));
         }
-    }
-    if is_active("dotnet") {
-        if let Some(bin) = find_user_tool("dotnet") {
+    if is_active("dotnet")
+        && let Some(bin) = find_user_tool("dotnet") {
             tasks.push_back(Box::new(move || scan_dotnet_global(&bin)));
         }
-    }
     if is_active("widevine") {
-        tasks.push_back(Box::new(|| Ok(scan_widevine_readonly())));
+        tasks.push_back(Box::new(scan_widevine_readonly));
     }
     if is_active("gnome-extensions") && settings.check_gnome_extensions {
         tasks.push_back(Box::new(scan_gnome_extensions));
@@ -2273,7 +2045,12 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     let cleanup_slot = Mutex::new(None);
     let discovery_slot = Mutex::new(None);
 
-    let worker_count = settings.max_parallel_workers.clamp(1, 8);
+    let theme_slot = Mutex::new(None);
+    let custom_assets = load_assets_config(&assets_config_default_path());
+    let run_themes = filter_set.is_none_or(|s| s.contains("desktop-themes") || s.contains("hatter"));
+    let has_aur = is_active("paru") || is_active("yay") || is_active("pikaur");
+    let worker_count = queue.lock().unwrap().len().clamp(1, 8);
+
     let q_ref = &queue;
     let raw_ref = &raw_all;
     let err_ref = &errors;
@@ -2281,26 +2058,35 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     let harm_ref = &harmony_slot;
     let clean_ref = &cleanup_slot;
     let disc_ref = &discovery_slot;
+    let theme_ref = &theme_slot;
+    let assets_ref = &custom_assets;
     let icon_ref = &icon_resolver;
-    let has_aur = is_active("paru") || is_active("yay") || is_active("pikaur");
 
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            *hw_ref.lock().unwrap() = Some(scan_hardware_and_drivers(settings));
-        });
-        scope.spawn(move || {
-            *harm_ref.lock().unwrap() = Some(run_system_harmony_audit(settings));
-        });
-        scope.spawn(move || {
-            *clean_ref.lock().unwrap() = Some(crate::cleanup::scan_cleanup_candidates(settings));
-        });
-        scope.spawn(move || {
-            let aur_ood = if has_aur { scan_aur_out_of_date() } else { Vec::new() };
-            *disc_ref.lock().unwrap() = Some(crate::discovery::discover_apps_and_radar(settings, &aur_ood, icon_ref));
-        });
+    std::thread::scope(|scope_th| {
+        if matches!(scope, ScanScope::Full) {
+            scope_th.spawn(move || {
+                *hw_ref.lock().unwrap() = Some(scan_hardware_and_drivers(settings));
+            });
+            scope_th.spawn(move || {
+                *harm_ref.lock().unwrap() = Some(run_system_harmony_audit(settings));
+            });
+            scope_th.spawn(move || {
+                *clean_ref.lock().unwrap() = Some(crate::cleanup::scan_cleanup_candidates(settings));
+            });
+            scope_th.spawn(move || {
+                let aur_ood = if has_aur { scan_aur_out_of_date() } else { Vec::new() };
+                *disc_ref.lock().unwrap() = Some(crate::discovery::discover_apps_and_radar(settings, &aur_ood, icon_ref));
+            });
+        }
+        if run_themes {
+            scope_th.spawn(move || {
+                let empty_os = HashSet::new();
+                *theme_ref.lock().unwrap() = Some(scan_active_desktop_themes(settings, &empty_os, assets_ref));
+            });
+        }
 
         for _ in 0..worker_count {
-            scope.spawn(move || loop {
+            scope_th.spawn(move || loop {
                 let next_task = q_ref.lock().unwrap().pop_front();
                 let Some(task) = next_task else {
                     break;
@@ -2314,16 +2100,37 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
     });
 
     let mut raw_vec = raw_all.into_inner().unwrap();
-    let (discovered_apps, upstream_advisories, appimage_cands) = discovery_slot
-        .into_inner()
-        .unwrap()
-        .unwrap_or_default();
-    raw_vec.extend(appimage_cands);
+    let (discovered_apps, upstream_advisories) = if matches!(scope, ScanScope::Full) {
+        let (da, ua, appimage_cands) = discovery_slot
+            .into_inner()
+            .unwrap()
+            .unwrap_or_default();
+        raw_vec.extend(appimage_cands);
+        (da, ua)
+    } else if let Some(prev) = previous {
+        (prev.discovered_apps.clone(), prev.upstream_advisories.clone())
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
-    // Active Desktop Icon, Cursor, GTK/Shell Theme & Font inspection (referencing pending OS updates too!)
+    // Merge theme scan results (and correlate pending OS theme packages if any)
     let os_pending_names: HashSet<String> = raw_vec.iter().map(|c| c.raw_name.clone()).collect();
-    let custom_assets = load_assets_config(&assets_config_default_path());
-    let (active_themes, theme_candidates) = scan_active_desktop_themes(settings, &os_pending_names, &custom_assets);
+    let (mut active_themes, theme_candidates) = if let Some(res) = theme_slot.into_inner().unwrap() {
+        res
+    } else if let Some(prev) = previous {
+        (prev.active_themes.clone(), Vec::new())
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    for th in &mut active_themes {
+        if th.source_kind == "system_package"
+            && let Some((_, pkg_name)) = th.owner_detail.split_once(':')
+                && os_pending_names.contains(pkg_name) {
+                    th.update_available = true;
+                    th.latest_version = Some("depo güncellemesi hazır".into());
+                    th.update_item_id = Some(format!("pacman:{pkg_name}"));
+                }
+    }
     raw_vec.extend(theme_candidates);
 
     let mut items: Vec<UpdateItem> = raw_vec
@@ -2369,7 +2176,7 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
             let full_id = cand
                 .unique_id
                 .unwrap_or_else(|| format!("{}:{}", cand.provider, cand.raw_name));
-            let held = (cand.provider == "pacman" && ignored_pacman.contains(&cand.raw_name))
+            let held = (cand.provider == "pacman" && ignored_pacman.matches_pkg(&cand.raw_name))
                 || settings.pinned_package_ids.contains(&full_id);
             UpdateItem {
                 id: full_id,
@@ -2400,12 +2207,41 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         })
         .collect();
 
+    if let ScanScope::Providers(ref target_set) = scope
+        && let Some(prev) = previous {
+            for old_item in &prev.items {
+                if !target_set.contains(&old_item.provider) {
+                    items.push(old_item.clone());
+                }
+            }
+        }
+
     items.sort_by(|a, b| a.urgency.rank().cmp(&b.urgency.rank()).then(a.display_name.cmp(&b.display_name)));
 
     let generated_at_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+
+    let (hardware_audit, harmony_report, cleanup_report) = if scope == ScanScope::Full {
+        (
+            hw_slot.into_inner().unwrap().unwrap_or_default(),
+            harmony_slot.into_inner().unwrap().unwrap_or_default(),
+            cleanup_slot.into_inner().unwrap().unwrap_or_default(),
+        )
+    } else if let Some(prev) = previous {
+        (
+            prev.hardware_audit.clone(),
+            prev.harmony_report.clone(),
+            prev.cleanup_report.clone(),
+        )
+    } else {
+        (
+            HardwareAuditReport::default(),
+            HarmonyReport::default(),
+            crate::cleanup::CleanupReport::default(),
+        )
+    };
 
     UpdateSnapshot {
         generated_at_epoch,
@@ -2417,11 +2253,11 @@ pub fn scan_all_with_settings(user_overrides: &HashMap<String, String>, settings
         preflight,
         provider_catalog,
         active_themes,
-        hardware_audit: hw_slot.into_inner().unwrap().unwrap_or_default(),
-        harmony_report: harmony_slot.into_inner().unwrap().unwrap_or_default(),
+        hardware_audit,
+        harmony_report,
         discovered_apps,
         upstream_advisories,
-        cleanup_report: cleanup_slot.into_inner().unwrap().unwrap_or_default(),
+        cleanup_report,
     }
 }
 
@@ -2583,39 +2419,18 @@ org.freedesktop.Platform.codecs-extra\tCodecs Extra Extension\t\t26.08-extra\tef
     }
 
     #[test]
-    fn dnf5_zypper_tumbleweed_and_emerge_parsers_handle_real_formats() {
-        let dnf_out = "\
-Updating and loading repositories:
-Repositories loaded.
-python3.12.x86_64                 3.12.8-1.fc42          updates
-kernel-core.aarch64               6.18.4-200.fc42        updates
-Obsoleting Packages
-old-pkg.x86_64                    1.0-1.fc42             updates
-";
-        let dnf = parse_dnf_check_upgrade(dnf_out, "dnf5");
-        assert_eq!(dnf.len(), 2);
-        assert_eq!(dnf[0].provider, "dnf5");
-        assert_eq!(dnf[0].raw_name, "python3.12");
-        assert_eq!(dnf[1].raw_name, "kernel-core");
+    fn node_brew_and_snapd_chunked_parsers_avoid_downgrades() {
+        let npm_next = r#"{"vite":{"current":"6.0.0-next.1","latest":"5.4.0"}}"#;
+        assert!(parse_node_outdated_json(npm_next, "npm").is_empty());
 
-        let zypper_dup_xml = r#"
-<stream><install-summary><to-upgrade>
-<solvable edition="26.2-1.1" name="Mesa" type="package" edition-old="26.1-1.1"/>
-</to-upgrade></install-summary>
-<update edition="6.18.4-1.1" edition-old="6.18.2-1.1" name="kernel-default"/>
-</stream>"#;
-        let zyp = parse_zypper_xml(zypper_dup_xml);
-        assert_eq!(zyp.len(), 2);
-        assert_eq!(zyp[0].raw_name, "Mesa");
-        assert_eq!(zyp[0].current_version, "26.1-1.1");
-        assert_eq!(zyp[1].raw_name, "kernel-default");
+        let brew_json = r#"{"formulae":[{"name":"ripgrep","installed_versions":["14.1.0"],"current_version":"14.1.1"}],"casks":[{"name":"ghostty","installed_versions":["1.0.0"],"current_version":"1.1.0"}]}"#;
+        let brew = parse_brew_outdated_json(brew_json);
+        assert_eq!(brew.len(), 2);
+        assert_eq!(brew[1].raw_name, "ghostty");
+        assert_eq!(brew[1].category, "application");
 
-        let emerge_out = "[ebuild     U  ] sys-apps/systemd-257.2:0/2 [257.1:0/2] USE=\"acl\"\n";
-        let em = parse_emerge_pretend(emerge_out);
-        assert_eq!(em.len(), 1);
-        assert_eq!(em[0].raw_name, "sys-apps/systemd");
-        assert_eq!(em[0].current_version, "257.1");
-        assert_eq!(em[0].new_version, "257.2");
+        let chunked = "4\r\n{\"re\r\n9\r\nsult\":[]}\r\n0\r\n\r\n";
+        assert_eq!(decode_http_chunked(chunked).as_deref(), Some("{\"result\":[]}"));
     }
 
     #[test]

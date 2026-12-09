@@ -70,10 +70,24 @@ export function resolveSemanticIcon(rawName, category, urgency) {
     return 'package-x-generic-symbolic';
 }
 
+const WRAPPER_BINS = new Set([
+    'flatpak', 'env', 'sh', 'bash', 'python', 'python3', 'wine', 'steam', 'xdg-open', 'gtk-launch',
+]);
+
 export class MetadataResolver {
     constructor() {
         this._desktopByKey = new Map();
         this._desktopLoaded = false;
+        try {
+            this._appMonitor = Gio.AppInfoMonitor.get();
+            this._appMonitorId = this._appMonitor.connect('changed', () => {
+                this._desktopLoaded = false;
+                this._desktopByKey.clear();
+            });
+        } catch {
+            this._appMonitor = null;
+            this._appMonitorId = 0;
+        }
     }
 
     async _ensureDesktopIndex(cancellable = null) {
@@ -96,7 +110,11 @@ export class MetadataResolver {
                 const name = app.get_display_name?.() || app.get_name?.() || '';
                 const summary = app.get_description?.() || '';
                 const icon = app.get_icon?.();
-                const iconName = icon ? icon.to_string() : null;
+                let iconName = null;
+                if (icon instanceof Gio.ThemedIcon)
+                    iconName = icon.get_names?.()?.[0] ?? null;
+                else if (icon)
+                    iconName = icon.to_string?.() ?? null;
                 if (!name)
                     continue;
 
@@ -110,7 +128,7 @@ export class MetadataResolver {
                     if (lastSeg && lastSeg !== id && lastSeg.length >= 3)
                         this._desktopByKey.set(lastSeg, entry);
                 }
-                if (exe && !this._desktopByKey.has(exe))
+                if (exe && !WRAPPER_BINS.has(exe) && !this._desktopByKey.has(exe))
                     this._desktopByKey.set(exe, entry);
 
                 processed++;
@@ -171,6 +189,15 @@ export class MetadataResolver {
     }
 
     destroy() {
+        if (this._appMonitor && this._appMonitorId) {
+            try {
+                this._appMonitor.disconnect(this._appMonitorId);
+            } catch {
+                // Ignore
+            }
+            this._appMonitorId = 0;
+        }
+        this._appMonitor = null;
         this._desktopByKey.clear();
     }
 }

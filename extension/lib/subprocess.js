@@ -63,13 +63,34 @@ export function runCommand(argv, options = {}) {
         }
 
         let timeoutId = 0;
+        let killTimerId = 0;
         const localCancel = new Gio.Cancellable();
         let parentSignalId = 0;
+
+        const terminateProc = () => {
+            try {
+                proc.send_signal(15);
+            } catch {
+                proc.force_exit();
+                return;
+            }
+            if (killTimerId === 0) {
+                killTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+                    killTimerId = 0;
+                    try {
+                        proc.force_exit();
+                    } catch {
+                        // Already exited
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+        };
 
         if (cancellable) {
             parentSignalId = cancellable.connect(() => {
                 localCancel.cancel();
-                proc.force_exit();
+                terminateProc();
             });
         }
 
@@ -77,7 +98,7 @@ export function runCommand(argv, options = {}) {
             timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
                 timeoutId = 0;
                 localCancel.cancel();
-                proc.force_exit();
+                terminateProc();
                 return GLib.SOURCE_REMOVE;
             });
         }
@@ -86,6 +107,10 @@ export function runCommand(argv, options = {}) {
             if (timeoutId !== 0) {
                 GLib.Source.remove(timeoutId);
                 timeoutId = 0;
+            }
+            if (killTimerId !== 0) {
+                GLib.Source.remove(killTimerId);
+                killTimerId = 0;
             }
             if (cancellable && parentSignalId !== 0) {
                 cancellable.disconnect(parentSignalId);

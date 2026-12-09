@@ -770,3 +770,30 @@ msgstr "Bu sayıdan az standart güncelleme beklerken sessiz kal"
 
 msgid "Wait after login before performing the first automatic check"
 msgstr "Oturum açıldıktan sonra ilk otomatik denetimden önce bekleme süresi"
+
+msgid "Updates partially completed"
+msgstr "Güncellemeler kısmen tamamlandı"
+
+msgid "Update failed"
+msgstr "Güncelleme başarısız oldu"
+
+msgid "Update cancelled"
+msgstr "Güncelleme iptal edildi"
+
+msgid "Another package manager is running"
+msgstr "Başka bir paket yöneticisi çalışıyor"
+
+msgid "Open Refit to inspect the diagnostic report."
+msgstr "Tanı raporunu incelemek için Refit'i açın."
+
+msgid "One or more package updates failed. Check Terminal or Refit for details."
+msgstr "Bir veya daha fazla paket güncellemesi başarısız oldu. Ayrıntılar için Terminal'i veya Refit'i açın."
+
+msgid "updated"
+msgstr "güncellendi"
+
+msgid "failed"
+msgstr "başarısız"
+
+msgid "Not detected"
+msgstr "Algılanmadı"
