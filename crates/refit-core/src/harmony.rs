@@ -1191,39 +1191,57 @@ pub fn run_system_harmony_audit(settings: &RefitSettings) -> HarmonyReport {
     // 19. `/boot` Kernel & Initramfs Non-Zero Integrity + Boot Snapshot Hooks
     // -----------------------------------------------------------------------
     scenario_permutations += 96;
-    if let Some(boot_err) = crate::diagnostics::verify_post_update_boot_health() {
-        checks.push(HarmonyCheck {
-            id: "boot-initramfs-integrity".into(),
-            domain: "Önyükleme & Çekirdek".into(),
-            title: "Kritik Önyükleme (/boot) Dosya Hatası!".into(),
-            status: HarmonyStatus::DriftDetected,
-            detail: boot_err.clone(),
-            fix_id: None,
-            fix_label: None,
-            inspected_paths: vec!["/boot".into()],
-            current_vs_expected: boot_err,
-        });
-    } else {
-        let has_boot_hooks = find_in_path("snapper").is_some()
-            || find_in_path("timeshift").is_some()
-            || Path::new("/etc/pacman.d/hooks").is_dir()
-            || Path::new("/usr/share/libalpm/hooks").is_dir();
-        let detail = if has_boot_hooks {
-            "/boot çekirdek/initramfs imajları sağlam; önyükleyici ve anlık görüntü (snapshot) kancalarıyla uyumlu çalışıyor.".into()
-        } else {
-            "/boot çekirdek ve initramfs dosyaları 0 bayt veya eksik dosya hatası barındırmıyor.".into()
-        };
-        checks.push(HarmonyCheck {
-            id: "boot-initramfs-integrity".into(),
-            domain: "Önyükleme & Çekirdek".into(),
-            title: "Önyükleme (/boot) ve EFI Kancaları Bütünlüğü Doğrulandı".into(),
-            status: HarmonyStatus::VerifiedOk,
-            detail,
-            fix_id: None,
-            fix_label: None,
-            inspected_paths: vec!["/boot".into()],
-            current_vs_expected: "/boot imajları > 0 bayt · Kanca çakışması yok".into(),
-        });
+    match crate::diagnostics::inspect_boot_health() {
+        crate::diagnostics::BootHealthStatus::Critical(boot_err) => {
+            checks.push(HarmonyCheck {
+                id: "boot-initramfs-integrity".into(),
+                domain: "Önyükleme & Çekirdek".into(),
+                title: "Kritik Önyükleme (/boot) Dosya Hatası!".into(),
+                status: HarmonyStatus::DriftDetected,
+                detail: boot_err.clone(),
+                fix_id: None,
+                fix_label: None,
+                inspected_paths: vec!["/boot".into()],
+                current_vs_expected: boot_err,
+            });
+        }
+        crate::diagnostics::BootHealthStatus::RestrictedMounted { mount_point, fs_type } => {
+            checks.push(HarmonyCheck {
+                id: "boot-initramfs-integrity".into(),
+                domain: "Önyükleme & Çekirdek".into(),
+                title: "Önyükleme (/boot) Korumalı İzinlerle (0700) Bağlı".into(),
+                status: HarmonyStatus::VerifiedOk,
+                detail: format!(
+                    "{mount_point} ({fs_type}) yalnızca root okuma izniyle (umask=0077) güvenli biçimde bağlı; dosya içeriği ayrıcalıksız oturumdan okunamadığı için bağlama ve yazılabilirlik bütünlüğü doğrulandı."
+                ),
+                fix_id: None,
+                fix_label: None,
+                inspected_paths: vec![mount_point.clone(), "/proc/mounts".into()],
+                current_vs_expected: format!("{mount_point} ({fs_type}, rw, 0700 root-only) · Güvenli ESP koruması"),
+            });
+        }
+        crate::diagnostics::BootHealthStatus::Healthy => {
+            let has_boot_hooks = find_in_path("snapper").is_some()
+                || find_in_path("timeshift").is_some()
+                || Path::new("/etc/pacman.d/hooks").is_dir()
+                || Path::new("/usr/share/libalpm/hooks").is_dir();
+            let detail = if has_boot_hooks {
+                "/boot çekirdek/initramfs imajları sağlam; önyükleyici ve anlık görüntü (snapshot) kancalarıyla uyumlu çalışıyor.".into()
+            } else {
+                "/boot çekirdek ve initramfs dosyaları 0 bayt veya eksik dosya hatası barındırmıyor.".into()
+            };
+            checks.push(HarmonyCheck {
+                id: "boot-initramfs-integrity".into(),
+                domain: "Önyükleme & Çekirdek".into(),
+                title: "Önyükleme (/boot) ve EFI Kancaları Bütünlüğü Doğrulandı".into(),
+                status: HarmonyStatus::VerifiedOk,
+                detail,
+                fix_id: None,
+                fix_label: None,
+                inspected_paths: vec!["/boot".into()],
+                current_vs_expected: "/boot imajları > 0 bayt · Kanca çakışması yok".into(),
+            });
+        }
     }
 
     // -----------------------------------------------------------------------

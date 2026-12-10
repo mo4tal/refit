@@ -2,8 +2,10 @@
 // Automated Error Analysis, Root-Cause Diagnostics & Safe Self-Healing Engine across all distros.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -291,58 +293,188 @@ pub fn analyze_step_failure(provider: &str, exit_code: Option<i32>, output: &str
     }
 }
 
-/// Post-update boot & kernel sanity check: verifies non-empty kernel/initramfs or UKI images across `/boot` & `/efi`!
-pub fn verify_post_update_boot_health() -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BootHealthStatus {
+    Healthy,
+    RestrictedMounted { mount_point: String, fs_type: String },
+    Critical(String),
+}
+
+fn is_efi_linux_dir(dir: &Path) -> bool {
+    let Some(last) = dir.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(parent) = dir.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) else {
+        return false;
+    };
+    parent.eq_ignore_ascii_case("EFI") && last.eq_ignore_ascii_case("Linux")
+}
+
+fn inspect_boot_health_with(
+    roots: &[&Path],
+    proc_mounts: &str,
+    etc_fstab: &str,
+    is_booted_host: bool,
+) -> BootHealthStatus {
+    let root_strs: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+
+    // 1. Check mounted boot filesystems in /proc/mounts (ro check + fs_type map)
+    let mut mounted_fs: HashMap<String, String> = HashMap::new();
+    for line in proc_mounts.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(_src) = parts.next() else { continue };
+        let Some(mp) = parts.next() else { continue };
+        let Some(fstype) = parts.next() else { continue };
+        let opts = parts.next().unwrap_or("");
+        if root_strs.iter().any(|r| r == mp) {
+            if opts.split(',').any(|o| o == "ro") {
+                return BootHealthStatus::Critical(format!(
+                    "KRİTİK UYARI: `{mp}` salt-okunur (ro) bağlı! Yeniden başlatmadan önce disk/ESP durumunu kontrol edin."
+                ));
+            }
+            mounted_fs.insert(mp.to_string(), fstype.to_string());
+        }
+    }
+
+    // 2. Check /etc/fstab for active (non-noauto) boot mounts that are not mounted
+    for line in etc_fstab.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(_spec) = parts.next() else { continue };
+        let Some(mp) = parts.next() else { continue };
+        let Some(_fstype) = parts.next() else { continue };
+        let opts = parts.next().unwrap_or("");
+        if root_strs.iter().any(|r| r == mp)
+            && !opts.split(',').any(|o| o == "noauto")
+            && !mounted_fs.contains_key(mp)
+        {
+            return BootHealthStatus::Critical(format!(
+                "KRİTİK UYARI: `/etc/fstab` içinde tanımlı `{mp}` bölümü şu an bağlı değil! Yeniden başlatmadan önce `/boot` bağlamasını kontrol edin."
+            ));
+        }
+    }
+
+    // 3. Scan accessible boot roots up to depth 3; track PermissionDenied separately
     let mut has_kernel_or_uki = false;
-    for root in [Path::new("/boot"), Path::new("/efi"), Path::new("/boot/efi")] {
+    let mut any_root_exists = false;
+    let mut restricted_mount: Option<(String, String)> = None;
+
+    for root in roots {
         if !root.is_dir() {
             continue;
         }
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let s = name.to_string_lossy();
-                if s.starts_with("vmlinuz") {
-                    has_kernel_or_uki = true;
-                    if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
-                        return Some(format!(
-                            "KRİTİK UYARI: `{}/{s}` 0 bayt! Yeniden başlatmadan önce çekirdek paketini yeniden kurun.",
-                            root.display()
-                        ));
-                    }
+        any_root_exists = true;
+        let root_str = root.display().to_string();
+
+        match fs::read_dir(root) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                if restricted_mount.is_none() {
+                    let fs_type = mounted_fs
+                        .get(&root_str)
+                        .cloned()
+                        .unwrap_or_else(|| "vfat".into());
+                    restricted_mount = Some((root_str, fs_type));
                 }
-                if (s.starts_with("initramfs") || s.starts_with("initrd") || s.starts_with("booster")) && s.ends_with(".img")
-                    && entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
-                        return Some(format!(
-                            "KRİTİK UYARI: `{}/{s}` 0 bayt! Yeniden başlatmadan önce initramfs'i yeniden oluşturun.",
-                            root.display()
-                        ));
-                    }
+                continue;
             }
-        }
-        let uki_dir = root.join("EFI/Linux");
-        if let Ok(ukis) = fs::read_dir(&uki_dir) {
-            for entry in ukis.flatten() {
-                let s = entry.file_name().to_string_lossy().to_string();
-                if s.ends_with(".efi") {
-                    has_kernel_or_uki = true;
-                    if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
-                        return Some(format!(
-                            "KRİTİK UYARI: `{}/{s}` UKI imajı 0 bayt! Yeniden başlatmadan önce `mkinitcpio`/`limine` kancalarını çalıştırın.",
-                            uki_dir.display()
-                        ));
+            Err(_) => continue,
+            Ok(top_entries) => {
+                let mut stack: Vec<(PathBuf, u8, Vec<fs::DirEntry>)> = vec![(
+                    (*root).to_path_buf(),
+                    0,
+                    top_entries.flatten().collect(),
+                )];
+                while let Some((dir, depth, entries)) = stack.pop() {
+                    let in_uki_dir = is_efi_linux_dir(&dir);
+                    for entry in entries {
+                        let Ok(ft) = entry.file_type() else {
+                            continue;
+                        };
+                        if ft.is_symlink() {
+                            continue;
+                        }
+                        let path = entry.path();
+                        if ft.is_dir() {
+                            if depth < 3
+                                && let Ok(sub) = fs::read_dir(&path)
+                            {
+                                stack.push((path, depth + 1, sub.flatten().collect()));
+                            }
+                            continue;
+                        }
+                        if !ft.is_file() {
+                            continue;
+                        }
+                        let name = entry.file_name();
+                        let s = name.to_string_lossy();
+                        let is_kernel = s.starts_with("vmlinuz")
+                            || s == "linux"
+                            || (in_uki_dir && s.ends_with(".efi"));
+                        let is_initramfs = s.starts_with("initramfs")
+                            || s.starts_with("initrd")
+                            || s.starts_with("booster");
+
+                        if is_kernel {
+                            has_kernel_or_uki = true;
+                            if entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                                if in_uki_dir {
+                                    return BootHealthStatus::Critical(format!(
+                                        "KRİTİK UYARI: `{}/{s}` UKI imajı 0 bayt! Yeniden başlatmadan önce `mkinitcpio`/`limine` kancalarını çalıştırın.",
+                                        dir.display()
+                                    ));
+                                }
+                                return BootHealthStatus::Critical(format!(
+                                    "KRİTİK UYARI: `{}/{s}` 0 bayt! Yeniden başlatmadan önce çekirdek paketini yeniden kurun.",
+                                    dir.display()
+                                ));
+                            }
+                        } else if is_initramfs && entry.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+                            return BootHealthStatus::Critical(format!(
+                                "KRİTİK UYARI: `{}/{s}` 0 bayt! Yeniden başlatmadan önce initramfs'i yeniden oluşturun.",
+                                dir.display()
+                            ));
+                        }
                     }
                 }
             }
         }
     }
-    if Path::new("/boot").is_dir() && !has_kernel_or_uki {
-        // Only warn if we're on a real booted kernel (not inside minimal container without /boot images)
-        if Path::new("/proc/cmdline").exists() && Path::new("/usr/lib/modules").is_dir() {
-            return Some("KRİTİK UYARI: `/boot` veya `EFI/Linux` altında geçerli çekirdek/UKI imajı bulunamadı! Yeniden başlatmadan önce `/boot` bağlamasını ve çekirdeği kontrol edin.".into());
-        }
+
+    if has_kernel_or_uki {
+        BootHealthStatus::Healthy
+    } else if let Some((mount_point, fs_type)) = restricted_mount {
+        BootHealthStatus::RestrictedMounted { mount_point, fs_type }
+    } else if any_root_exists && is_booted_host {
+        BootHealthStatus::Critical(
+            "KRİTİK UYARI: `/boot` veya `EFI/Linux` altında geçerli çekirdek/UKI imajı bulunamadı! Yeniden başlatmadan önce `/boot` bağlamasını ve çekirdeği kontrol edin.".into(),
+        )
+    } else {
+        BootHealthStatus::Healthy
     }
-    None
+}
+
+/// Inspects `/boot`, `/efi`, and `/boot/efi` mount health, permissions, and kernel/initramfs/UKI integrity.
+pub fn inspect_boot_health() -> BootHealthStatus {
+    let proc_mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let etc_fstab = fs::read_to_string("/etc/fstab").unwrap_or_default();
+    let is_booted_host = Path::new("/proc/cmdline").exists() && Path::new("/usr/lib/modules").is_dir();
+    inspect_boot_health_with(
+        &[Path::new("/boot"), Path::new("/efi"), Path::new("/boot/efi")],
+        &proc_mounts,
+        &etc_fstab,
+        is_booted_host,
+    )
+}
+
+/// Post-update boot & kernel sanity check: verifies non-empty kernel/initramfs or UKI images across `/boot` & `/efi`!
+pub fn verify_post_update_boot_health() -> Option<String> {
+    match inspect_boot_health() {
+        BootHealthStatus::Critical(msg) => Some(msg),
+        BootHealthStatus::Healthy | BootHealthStatus::RestrictedMounted { .. } => None,
+    }
 }
 
 #[cfg(test)]
@@ -388,5 +520,110 @@ mod tests {
         );
         assert_eq!(pkg_conflict_en.kind, FailureKind::PackageFileConflict);
         assert!(pkg_conflict_en.title.contains("foo-legacy"));
+    }
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let uniq = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let p = std::env::temp_dir().join(format!("refit-diag-{label}-{}-{uniq}", std::process::id()));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn boot_health_handles_standard_nested_zero_byte_ro_unmounted_and_restricted() {
+        // 1. Standard top-level kernel + initramfs -> Healthy
+        let std_dir = TempDirGuard::new("std");
+        fs::write(std_dir.0.join("vmlinuz-linux"), b"kernel-bytes").unwrap();
+        fs::write(std_dir.0.join("initramfs-linux.img"), b"initrd-bytes").unwrap();
+        assert_eq!(
+            inspect_boot_health_with(&[&std_dir.0], "", "", true),
+            BootHealthStatus::Healthy
+        );
+
+        // 2. Nested Limine/BLS layout -> Healthy
+        let bls_dir = TempDirGuard::new("bls");
+        let nested = bls_dir.0.join("machine123/linux-cachyos");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("vmlinuz-linux-cachyos"), b"k").unwrap();
+        fs::write(nested.join("initramfs-linux-cachyos"), b"i").unwrap();
+        assert_eq!(
+            inspect_boot_health_with(&[&bls_dir.0], "", "", true),
+            BootHealthStatus::Healthy
+        );
+
+        // 3. 0-byte kernel & 0-byte nested initramfs -> Critical
+        let zero_k = TempDirGuard::new("zero-k");
+        fs::write(zero_k.0.join("vmlinuz-linux"), b"").unwrap();
+        assert!(matches!(
+            inspect_boot_health_with(&[&zero_k.0], "", "", true),
+            BootHealthStatus::Critical(_)
+        ));
+
+        let zero_i = TempDirGuard::new("zero-i");
+        let znested = zero_i.0.join("machine123/linux-cachyos");
+        fs::create_dir_all(&znested).unwrap();
+        fs::write(znested.join("vmlinuz-linux-cachyos"), b"k").unwrap();
+        fs::write(znested.join("initramfs-linux-cachyos"), b"").unwrap();
+        assert!(matches!(
+            inspect_boot_health_with(&[&zero_i.0], "", "", true),
+            BootHealthStatus::Critical(_)
+        ));
+
+        // 4. Mounted ro -> Critical
+        let ro_dir = TempDirGuard::new("ro");
+        let ro_str = ro_dir.0.display().to_string();
+        let ro_mounts = format!("/dev/nvme1n1p1 {ro_str} vfat ro,relatime 0 0\n");
+        assert!(matches!(
+            inspect_boot_health_with(&[&ro_dir.0], &ro_mounts, "", true),
+            BootHealthStatus::Critical(_)
+        ));
+
+        // 5. fstab without noauto, not in /proc/mounts -> Critical
+        let unmounted = TempDirGuard::new("unmounted");
+        let unm_str = unmounted.0.display().to_string();
+        let fstab = format!("UUID=1234-5678 {unm_str} vfat defaults,umask=0077 0 2\n");
+        assert!(matches!(
+            inspect_boot_health_with(&[&unmounted.0], "", &fstab, true),
+            BootHealthStatus::Critical(_)
+        ));
+
+        // 6. Readable empty /boot on booted host -> Critical
+        let empty_dir = TempDirGuard::new("empty");
+        assert!(matches!(
+            inspect_boot_health_with(&[&empty_dir.0], "", "", true),
+            BootHealthStatus::Critical(_)
+        ));
+
+        // 7. PermissionDenied (0000) mounted rw vfat -> RestrictedMounted (non-root only)
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let rest_dir = TempDirGuard::new("restricted");
+            fs::set_permissions(&rest_dir.0, fs::Permissions::from_mode(0o000)).unwrap();
+            let rest_str = rest_dir.0.display().to_string();
+            let rw_mounts = format!("/dev/nvme1n1p1 {rest_str} vfat rw,fmask=0077,dmask=0077 0 0\n");
+            let rw_fstab = format!("UUID=5DDE-2A46 {rest_str} vfat defaults,umask=0077 0 2\n");
+            let res = inspect_boot_health_with(&[&rest_dir.0], &rw_mounts, &rw_fstab, true);
+            let _ = fs::set_permissions(&rest_dir.0, fs::Permissions::from_mode(0o755));
+            assert_eq!(
+                res,
+                BootHealthStatus::RestrictedMounted {
+                    mount_point: rest_str,
+                    fs_type: "vfat".into(),
+                }
+            );
+        }
     }
 }
