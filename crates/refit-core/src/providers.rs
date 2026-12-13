@@ -2133,9 +2133,28 @@ pub fn scan_all_scoped(
     }
     raw_vec.extend(theme_candidates);
 
+    let haskell_bloat = crate::cleanup::analyze_haskell_bloat();
+
     let mut items: Vec<UpdateItem> = raw_vec
         .into_iter()
-        .map(|cand| {
+        .map(|mut cand| {
+            if cand.provider == "pacman"
+                && let Some(ref hb) = haskell_bloat
+                && (cand.raw_name.starts_with("haskell-")
+                    || cand.raw_name.starts_with("hslua-")
+                    || cand.raw_name == "ghc-libs"
+                    || hb.anchor_packages.contains(&cand.raw_name))
+            {
+                let anchors = hb.anchor_packages.join(", ");
+                if cand.sub_group.is_none() {
+                    cand.sub_group = Some(format!("Haskell Kütüphane Yığını ({anchors})"));
+                }
+                cand.advisories.push(format!(
+                    "Bu paket `{anchors}` nedeniyle kurulu (toplam {} Haskell paketi · ~{} MiB). İhtiyacınız yoksa Sistem Uyumu veya Temizlik sekmesinden tüm Haskell yığınını tek tıkla kaldırabilirsiniz.",
+                    hb.haskell_pkg_count,
+                    hb.total_bytes / (1024 * 1024)
+                ));
+            }
             let dt = icon_resolver.lookup_desktop(&cand.raw_name);
             let urgency = classify_urgency(&cand.provider, &cand.raw_name, &cand.advisories);
             let vdiff = diff_versions(&cand.current_version, &cand.new_version);

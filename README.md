@@ -12,7 +12,7 @@
 [![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](extension/metadata.json)
 [![GTK4 + Libadwaita](https://img.shields.io/badge/UI-GTK4_%2B_Adwaita_%2B_TUI-8b5cf6?style=for-the-badge)](#visual-tour)
 [![Rust](https://img.shields.io/badge/Engine-Rust_2024-f97316?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Ecosystems](https://img.shields.io/badge/Package_Managers-44_Supported-10b981?style=for-the-badge)](#44-supported-ecosystems)
+[![Ecosystems](https://img.shields.io/badge/Package_Managers-30_Supported-10b981?style=for-the-badge)](#30-supported-ecosystems)
 
 <br/>
 
@@ -26,7 +26,7 @@
 
 Updating Linux shouldn't mean juggling 5 different terminals, guessing whether your custom `14px` cursor pack will break, or wondering why your 165Hz monitor drops to 60Hz on login.
 
-**Refit** brings **44 Linux package managers, hardware firmware (`fwupd`), desktop icon/cursor/GTK/font packs, deep app discovery &amp; rollback-safe cleanup, low-level hardware diagnostics, and 28 cross-layer System Harmony checks** into one clear, fast, rollback-safe workstation — with **zero background clutter** and **zero telemetry**.
+**Refit** brings **30 Arch/CachyOS, universal &amp; developer package managers, hardware firmware (`fwupd`), desktop icon/cursor/GTK/font packs, deep app discovery, anti-bloat ephemeral dependency hygiene &amp; rollback-safe cleanup, low-level hardware diagnostics, and 29 cross-layer System Harmony checks** into one clear, fast, rollback-safe workstation — with **zero background clutter** and **zero telemetry**.
 
 <table>
   <tr>
@@ -82,8 +82,8 @@ Pure-Rust EDID 1.3/1.4 monitor decoding, GPU PCIe GT/s &amp; lane width, VRAM &a
 
 ---
 
-### 4. 28-Rule Cross-Layer System Harmony Engine
-Audits 2,400+ hardware/session/distro permutations across display refresh rates (`EDID ↔ GDM ↔ Session ↔ GTK4 ↔ Kernel KMS`), Xcursor nominal pixel sizes, icon `Inherits=` fallback chains, Flatpak `~/.icons` sandbox visibility, USB 2.4GHz dongle autosuspend, `vm.max_map_count`, `inotify`, `zram`, Secure Boot, and `/boot` integrity — with **backed-up 1-click fixes**.
+### 4. 29-Rule Cross-Layer System Harmony Engine
+Audits 2,500+ hardware/session/distro permutations across display refresh rates (`EDID ↔ GDM ↔ Session ↔ GTK4 ↔ Kernel KMS`), Xcursor nominal pixel sizes, icon `Inherits=` fallback chains, Flatpak `~/.icons` sandbox visibility, USB 2.4GHz dongle autosuspend, `vm.max_map_count`, `inotify`, `zram`, Secure Boot, root-only `0700` `/boot` ESP Limine/BLS integrity, and **isolated Haskell dynamic-library bloat chains** — with **backed-up 1-click fixes**.
 
 <p align="center">
   <img src="docs/assets/04-system-harmony.png" alt="Refit System Harmony Matrix" width="100%">
@@ -91,8 +91,8 @@ Audits 2,400+ hardware/session/distro permutations across display refresh rates 
 
 ---
 
-### 5. Installed Sources First — Clean 44-Ecosystem Manager
-Only package managers actually installed on your machine appear at the top with individual ON/OFF switches. The remaining supported distros/ecosystems stay neatly collapsed below so you never wonder why an uninstalled manager looks "active".
+### 5. Installed Sources First — Clean 30-Ecosystem Manager
+Only package managers actually installed on your machine appear at the top with individual ON/OFF switches, alongside anti-bloat dependency hygiene policies (`--removemake` and automatic post-update orphan pruning). The remaining supported ecosystems stay neatly collapsed below so you never wonder why an uninstalled manager looks "active".
 
 <p align="center">
   <img src="docs/assets/05-providers-catalog.png" alt="Refit Installed Package Managers Catalog" width="100%">
@@ -124,7 +124,9 @@ Includes the same structured **System Status** panel, clear `[x]` / `[=]` / `[P]
 | :--- | :--- |
 | **Why do some OS packages have a lock icon instead of a checkbox?** | On rolling distributions (Arch, CachyOS, Manjaro, Tumbleweed), partially upgrading a single system library or kernel can leave the system unbootable. Refit locks OS repository packages into a safe atomic batch. |
 | **Will updating my custom `14px` cursor theme wipe out the `14px` size?** | No. Refit parses raw `"Xcur"` binaries in pure Rust, synthesizes missing custom sizes with premultiplied-alpha area-box resampling while preserving animation delays &amp; hotspots, and backs up the previous theme as `.tar.zst`. |
-| **Do the other 30+ unsupported package managers slow down scans?** | Never. Every provider is probed in `< 3 ms` via filesystem checks with zero child processes; only installed and enabled sources are scanned. |
+| **Do the other 20+ uninstalled package managers slow down scans?** | Never. Every provider is probed in `< 3 ms` via filesystem checks with zero child processes; only installed and enabled sources are scanned. |
+| **Why don't AUR builds leave temporary compilers (`ghc`, `meson`, `vala`, `cmake`) behind?** | Refit passes `--removemake` to `paru`/`yay` by default (`remove_aur_makedepends`) and diffs pre/post `pacman -Qdttq` true orphans (`auto_prune_new_orphans`), automatically purging newly orphaned `--asdeps` build tools right after an update while never touching pre-existing tools like `dkms`. |
+| **Why do dozens of `haskell-*` packages keep updating every day?** | On Arch/CachyOS, dynamically linked CLI tools like `pandoc-cli` pull in `ghc-libs` and 200+ `haskell-*` libraries (~500 MiB) that rebuild almost daily. Refit's pure-Rust `/var/lib/pacman/local` dependency-graph analyzer detects isolated Haskell chains (while respecting explicit `ghc`/`stack` developers and virtual `%PROVIDES%` optdepends) and offers 1-click atomic removal in both System Harmony and Cleanup. |
 | **What if an update goes wrong?** | Before applying updates, Refit records a rollback checkpoint (Snapper/Timeshift snapshot reference, `.tar.zst` theme archives, and package versions) so you can revert cleanly from History. |
 
 ---
@@ -142,8 +144,8 @@ flowchart TB
         Daemon["refitd\nOn-Demand Session D-Bus (dev.mo4tal.Refit)"]
         GUI["refit-gui\nGTK4 + Libadwaita Observatory"]
         TUI["refit-tui\nRatatui + Crossterm TUI"]
-        Core["refit-core\n44 Providers · App Discovery · Cleanup · Xcursor Synth\nEDID/PCIe Telemetry · 28 Harmony Rules · Checkpoints"]
-        Helper["refit-helper (Optional)\nSO_PEERCRED 0600 Socket Broker"]
+        Core["refit-core\n30 Providers · Anti-Bloat & Haskell Analyzer · Cleanup · Xcursor Synth\nEDID/PCIe Telemetry · 29 Harmony Rules · Checkpoints"]
+        OS["System & User Package Managers\nTwo-Lane Executor (Polkit pkexec + AUR --removemake)"]
     end
 
     Ext <-->|"Session D-Bus\n0 ms Compositor Blocking"| Daemon
@@ -151,7 +153,7 @@ flowchart TB
     Daemon --> Core
     GUI --> Core
     TUI --> Core
-    Core -->|"Polkit (pkexec) Explicit Argv"| Helper
+    Core -->|"Explicit Argv · Zero Shell"| OS
 ```
 
 ### Dual-Mode Flexibility
@@ -160,15 +162,15 @@ flowchart TB
 
 ---
 
-## 44 Supported Ecosystems
+## 30 Supported Ecosystems
 
 | Category | Supported Providers &amp; Engines |
 | :--- | :--- |
-| **OS &amp; Immutable System (15)** | `pacman` (`checkupdates`), `apt`, `dnf5`, `dnf`, `rpm-ostree` (Silverblue/Bazzite), `bootc`, `zypper` (Tumbleweed `dup` / Leap `up`), `xbps` (Void), `apk` (Alpine/Chimera), `emerge` (Gentoo), `eopkg` (Solus), `nixos` (`nixos-rebuild`), plus AUR helpers `paru`, `yay`, `pikaur` |
-| **Universal Apps &amp; Sandboxes (9)** | `flatpak`, `flatpak-unused` (unused runtime hygiene), `snap` (direct `/run/snapd.socket` HTTP), `brew` (Homebrew/Linuxbrew), `nix` (`nix profile` / `nix-env`), `guix`, `appimage`, `widevine`, `antigravity` |
+| **Arch / CachyOS &amp; AUR (4)** | `pacman` (`checkupdates` isolated sync DB), plus AUR helpers `paru`, `yay`, `pikaur` (with `--removemake` &amp; post-update ephemeral orphan pruning) |
+| **Universal Apps &amp; Sandboxes (8)** | `flatpak`, `flatpak-unused` (unused runtime hygiene), `snap` (direct `/run/snapd.socket` HTTP), `brew` (Homebrew/Linuxbrew), `appimage`, `widevine`, `antigravity`, `gnome-extensions` (GNOME Shell Extensions) |
 | **Toolchain &amp; Runtime Managers (4)** | `mise`, `asdf`, `rustup`, `volta` |
-| **Developer CLI Ecosystems (12)** | `bun`, `npm` (filters OS-owned `/usr/lib/node_modules`), `pnpm`, `yarn`, `deno`, `cargo` (`.crates2.json`), `uv`, `pipx`, `conda` / `mamba` / `micromamba`, `gem`, `composer`, `dotnet` |
-| **Firmware &amp; Desktop Appearance (4)** | `fwupd` / LVFS, `gnome-extensions` (GNOME Shell Extensions), `hatter` (atomic multi-variant icon engine), `desktop-themes` (universal Icon, Xcursor, GTK/Shell &amp; Font engine) |
+| **Developer CLI Ecosystems (11)** | `bun`, `npm` (filters OS-owned `/usr/lib/node_modules`), `pnpm`, `deno`, `cargo` (`.crates2.json`), `uv`, `pipx`, `conda` / `mamba` / `micromamba`, `gem`, `composer`, `dotnet` |
+| **Firmware &amp; Desktop Appearance (3)** | `fwupd` / LVFS, `hatter` (atomic multi-variant icon engine), `desktop-themes` (universal Icon, Xcursor, GTK/Shell &amp; Font engine) |
 
 ---
 
@@ -251,7 +253,7 @@ make uninstall
 ```bash
 refit-gui          # Launch GTK4 + Libadwaita desktop app
 refit-tui          # Launch adaptive terminal UI
-make verify-all    # Run full test suite (64 GJS tests + 39 Rust tests + EGO gate + self-tests)
+make verify-all    # Run full test suite (92 GJS tests + 57 Rust tests + EGO gate + smoke tests)
 ```
 
 | Interface | Shortcut | Action |

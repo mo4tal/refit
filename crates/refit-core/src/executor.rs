@@ -15,12 +15,13 @@ use crate::diagnostics::{
 use crate::model::{RunManifest, UpdateItem};
 use crate::preflight::{
     check_reboot_required, detect_active_locks, enriched_user_path, find_in_path, resolve_pkexec_path,
-    resolve_sys_bin, scan_pending_config_files,
+    resolve_sys_bin, run_cmd_timeout, scan_pending_config_files,
 };
 pub use crate::preflight::find_user_tool;
 use crate::rawlog::{prune_old_runs, write_manifest, RawLogRun};
+use crate::settings::RefitSettings;
 use crate::storage::RefitStore;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -74,7 +75,16 @@ pub fn find_companion_bin(name: &str) -> Option<PathBuf> {
 
 /// Builds the ordered, allowlisted execution plan for all selected update items across OS & developer ecosystems.
 /// Always uses non-blocking confirmation flags + graphical Polkit so child processes can NEVER hang on invisible TTY prompts.
-pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec<PlannedStep> {
+pub fn build_execution_plan(items: &[UpdateItem], non_interactive: bool) -> Vec<PlannedStep> {
+    build_execution_plan_with_settings(items, non_interactive, &RefitSettings::default())
+}
+
+/// Settings-aware execution plan builder honoring user anti-bloat policies (such as AUR `--removemake`).
+pub fn build_execution_plan_with_settings(
+    items: &[UpdateItem],
+    _non_interactive: bool,
+    settings: &RefitSettings,
+) -> Vec<PlannedStep> {
     let active: Vec<&UpdateItem> = items.iter().filter(|i| !i.held).collect();
     let has_provider = |p: &str| active.iter().any(|i| i.provider == p);
     let count_provider = |p: &str| active.iter().filter(|i| i.provider == p).count();
@@ -125,12 +135,17 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
             let mut argv = vec![
                 bin.display().to_string(),
                 "-Sua".into(),
+            ];
+            if settings.remove_aur_makedepends {
+                argv.push("--removemake".into());
+            }
+            argv.extend([
                 "--noconfirm".into(),
                 "--skipreview".into(),
                 "--nopgpfetch".into(),
                 "--sudo".into(),
                 priv_cmd.clone(),
-            ];
+            ]);
             let held_aur = held_names("paru");
             if !held_aur.is_empty() {
                 argv.push("--ignore".into());
@@ -138,7 +153,11 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
             }
             steps.push(PlannedStep {
                 provider: "paru".into(),
-                label: "AUR paketleri (paru -Sua)".into(),
+                label: if settings.remove_aur_makedepends {
+                    "AUR paketleri (paru -Sua --removemake)".into()
+                } else {
+                    "AUR paketleri (paru -Sua)".into()
+                },
                 argv,
                 needs_root: false,
                 item_count: count_provider("paru"),
@@ -149,6 +168,11 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
             let mut argv = vec![
                 bin.display().to_string(),
                 "-Sua".into(),
+            ];
+            if settings.remove_aur_makedepends {
+                argv.push("--removemake".into());
+            }
+            argv.extend([
                 "--noconfirm".into(),
                 "--answerdiff".into(),
                 "None".into(),
@@ -156,7 +180,7 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
                 "None".into(),
                 "--sudo".into(),
                 priv_cmd.clone(),
-            ];
+            ]);
             let held_aur = held_names("yay");
             if !held_aur.is_empty() {
                 argv.push("--ignore".into());
@@ -164,7 +188,11 @@ pub fn build_execution_plan(items: &[UpdateItem], _non_interactive: bool) -> Vec
             }
             steps.push(PlannedStep {
                 provider: "yay".into(),
-                label: "AUR paketleri (yay -Sua)".into(),
+                label: if settings.remove_aur_makedepends {
+                    "AUR paketleri (yay -Sua --removemake)".into()
+                } else {
+                    "AUR paketleri (yay -Sua)".into()
+                },
                 argv,
                 needs_root: false,
                 item_count: count_provider("yay"),
@@ -734,6 +762,68 @@ fn is_aur_provider(p: &str) -> bool {
     matches!(p, "paru" | "yay" | "pikaur")
 }
 
+/// Queries true pacman orphans (`pacman -Qdttq`: installed `--asdeps`, zero required AND zero optional dependents).
+pub fn query_pacman_true_orphans() -> HashSet<String> {
+    let Some(pac) = find_in_path("pacman") else {
+        return HashSet::new();
+    };
+    let Ok(out) = run_cmd_timeout(&pac, &["-Qdttq"], None, Duration::from_secs(4)) else {
+        return HashSet::new();
+    };
+    if !out.status.success() {
+        return HashSet::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_protected_auto_prune_pkg(pkg: &str) -> bool {
+    if matches!(
+        pkg,
+        "dkms"
+            | "efibootmgr"
+            | "btrfs-progs"
+            | "snapper"
+            | "base"
+            | "glibc"
+            | "pacman"
+            | "polkit"
+            | "sudo"
+            | "grub"
+            | "limine"
+            | "refind"
+    ) {
+        return true;
+    }
+    pkg.starts_with("linux")
+        || pkg.starts_with("nvidia")
+        || pkg.starts_with("mesa")
+        || pkg.starts_with("systemd")
+        || pkg.starts_with("grub-")
+        || pkg.starts_with("limine-")
+        || pkg.starts_with("refind-")
+}
+
+/// Computes newly orphaned `--asdeps` packages created during an update transaction (`post - pre`),
+/// excluding pre-existing orphans and critical kernel/boot/driver packages.
+pub fn diff_newly_orphaned_packages(
+    pre: &HashSet<String>,
+    post: &HashSet<String>,
+) -> Vec<String> {
+    let mut newly: Vec<String> = post
+        .difference(pre)
+        .filter(|pkg| {
+            crate::cleanup::is_valid_pacman_pkg_name(pkg) && !is_protected_auto_prune_pkg(pkg)
+        })
+        .cloned()
+        .collect();
+    newly.sort();
+    newly
+}
+
 fn is_valid_gnome_ext_uuid(uuid: &str) -> bool {
     !uuid.is_empty()
         && !uuid.contains('/')
@@ -871,7 +961,8 @@ where
         }
     }
 
-    let steps = build_execution_plan(items, non_interactive);
+    let settings = RefitSettings::load();
+    let steps = build_execution_plan_with_settings(items, non_interactive, &settings);
     let archive_theme_ops: Vec<crate::themes::ThemeUpdateOp> = items
         .iter()
         .filter(|i| !i.held && i.provider == "desktop-themes")
@@ -967,6 +1058,15 @@ where
     let pkexec_path = resolve_pkexec_path();
     let (root_steps, aur_steps, user_steps) = partition_execution_steps(&steps);
     let mut completed_units = 0usize;
+    let track_new_orphans = settings.auto_prune_new_orphans
+        && steps
+            .iter()
+            .any(|s| s.provider == "pacman" || is_aur_provider(&s.provider));
+    let pre_update_orphans = if track_new_orphans {
+        query_pacman_true_orphans()
+    } else {
+        HashSet::new()
+    };
 
     #[allow(clippy::too_many_arguments)]
     fn run_cli_step_seq<F: FnMut(&str, &str), P: FnMut(UpdateProgressEvent)>(
@@ -1307,6 +1407,54 @@ where
             &mut completed_units,
             total_units,
         )?;
+    }
+
+    // 2b-post. Automatically prune newly orphaned `--asdeps` packages created by the pacman/AUR update
+    if track_new_orphans
+        && !cancelled
+        && !os_system_failed
+        && providers_ran
+            .iter()
+            .any(|p| p == "pacman" || is_aur_provider(p))
+    {
+        let post_update_orphans = query_pacman_true_orphans();
+        let newly_orphaned = diff_newly_orphaned_packages(&pre_update_orphans, &post_update_orphans);
+        if !newly_orphaned.is_empty() {
+            let prune_msg = format!(
+                "\n[öz-temizlik] Güncelleme sırasında boşa çıkan {} geçici bağımlılık kaldırılıyor: {}\n",
+                newly_orphaned.len(),
+                newly_orphaned.join(", ")
+            );
+            let _ = raw_log.append_raw("refit", "info", "auto_prune_orphans", prune_msg.as_bytes());
+            on_line("refit", &prune_msg);
+            let mut prune_argv = vec![
+                pkexec_path.clone(),
+                resolve_sys_bin("pacman", "/usr/bin/pacman"),
+                "-Rns".into(),
+                "--noconfirm".into(),
+            ];
+            prune_argv.extend(newly_orphaned);
+            match run_argv_streaming_cancellable(
+                "refit",
+                &prune_argv,
+                true,
+                cancel.as_ref(),
+                &mut raw_log,
+                &mut on_line,
+            ) {
+                Ok((st, _)) if st.success() => {
+                    self_healed_count += 1;
+                    let ok_msg = "[öz-temizlik] Boşa çıkan geçici bağımlılıklar temizlendi.\n";
+                    let _ = raw_log.append_raw("refit", "info", "auto_prune_ok", ok_msg.as_bytes());
+                    on_line("refit", ok_msg);
+                }
+                _ => {
+                    let warn_msg = "[öz-temizlik] Geçici bağımlılık temizliği atlandı veya iptal edildi (güncelleme sonucunu etkilemez).\n";
+                    let _ = raw_log.append_raw("refit", "warn", "auto_prune_skip", warn_msg.as_bytes());
+                    on_line("refit", warn_msg);
+                }
+            }
+        }
     }
 
     // 2c. System-owned Antigravity Desktop App (if requires_root, keep sequential so it doesn't race Lane 2 Polkit)
@@ -2049,5 +2197,73 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(a.len(), 1);
         assert_eq!(u.len(), 2);
+    }
+
+    #[test]
+    fn execution_plan_toggles_removemake_for_aur_helpers() {
+        let on_cfg = RefitSettings {
+            remove_aur_makedepends: true,
+            ..Default::default()
+        };
+        let off_cfg = RefitSettings {
+            remove_aur_makedepends: false,
+            ..Default::default()
+        };
+
+        if find_user_tool("paru").is_some() {
+            let items = vec![dummy_item("paru", "spoofdpi-bin")];
+            let plan_on = build_execution_plan_with_settings(&items, true, &on_cfg);
+            let step_on = plan_on.iter().find(|s| s.provider == "paru").unwrap();
+            assert!(step_on.argv.iter().any(|a| a == "--removemake"));
+
+            let plan_off = build_execution_plan_with_settings(&items, true, &off_cfg);
+            let step_off = plan_off.iter().find(|s| s.provider == "paru").unwrap();
+            assert!(!step_off.argv.iter().any(|a| a == "--removemake"));
+        }
+
+        if find_user_tool("yay").is_some() {
+            let items = vec![dummy_item("yay", "spoofdpi-bin")];
+            let plan_on = build_execution_plan_with_settings(&items, true, &on_cfg);
+            let step_on = plan_on.iter().find(|s| s.provider == "yay").unwrap();
+            assert!(step_on.argv.iter().any(|a| a == "--removemake"));
+
+            let plan_off = build_execution_plan_with_settings(&items, true, &off_cfg);
+            let step_off = plan_off.iter().find(|s| s.provider == "yay").unwrap();
+            assert!(!step_off.argv.iter().any(|a| a == "--removemake"));
+        }
+    }
+
+    #[test]
+    fn diff_newly_orphaned_packages_protects_preexisting_and_critical_pkgs() {
+        let pre: HashSet<String> = ["dkms", "zip", "imagemagick"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let post: HashSet<String> = [
+            "dkms",
+            "zip",
+            "imagemagick",
+            "haskell-http2",
+            "ghc-libs",
+            "meson",
+            "vala",
+            "linux-cachyos",
+            "nvidia-open-dkms",
+            "systemd-libs",
+            "limine-mkinitcpio-hook",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let diff = diff_newly_orphaned_packages(&pre, &post);
+        assert_eq!(
+            diff,
+            vec![
+                "ghc-libs".to_string(),
+                "haskell-http2".to_string(),
+                "meson".to_string(),
+                "vala".to_string()
+            ]
+        );
     }
 }

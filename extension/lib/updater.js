@@ -76,9 +76,9 @@ export function resolveNativeTerminalCommand() {
     if (has('arch-update'))
         return [has('arch-update')];
     if (has('paru'))
-        return [has('paru'), '-Syu'];
+        return [has('paru'), '-Syu', '--removemake'];
     if (has('yay'))
-        return [has('yay'), '-Syu'];
+        return [has('yay'), '-Syu', '--removemake'];
     if (has('topgrade'))
         return [has('topgrade')];
     return null;

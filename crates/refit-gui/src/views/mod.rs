@@ -247,6 +247,15 @@ pub fn present_cleanup_dialog(
                     exp.add_row(&pr);
                 }
                 box_list.append(&exp);
+            } else if matches!(cat.id.as_str(), "pacman_build_orphans" | "haskell_bloat") && !cat.details.is_empty() {
+                let exp = plain_expander(
+                    &format!("Kaldırılacak Paketleri İncele ({} öğe)", cat.details.len()),
+                    "Üstteki kategori seçildiğinde bu paketler ve kullanılmayan bağımlılıkları birlikte temizlenir.",
+                );
+                for pkg in &cat.details {
+                    exp.add_row(&adw::ActionRow::builder().title(pkg).build());
+                }
+                box_list.append(&exp);
             }
         }
     }

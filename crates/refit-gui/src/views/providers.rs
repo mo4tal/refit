@@ -110,6 +110,18 @@ pub fn render(ctx: &ViewCtx, snap: &UpdateSnapshot, st: &UiState, q: &str) {
         Box::new(|s, v| s.check_aur_devel = v),
     );
     add_policy_switch(
+        "AUR Derleme Bağımlılıklarını İş Bitince Sil (--removemake)",
+        "Derleme sırasında geçici indirilen makedepends paketlerini (GHC/Haskell, Meson, Vala, CMake vb.) kurulum tamamlanınca otomatik kaldırır",
+        st.settings.remove_aur_makedepends,
+        Box::new(|s, v| s.remove_aur_makedepends = v),
+    );
+    add_policy_switch(
+        "Güncelleme Sonrası Boşa Çıkan Geçici Bağımlılıkları Otomatik Sil",
+        "Güncelleme sırasında artık hiçbir paketin kullanmadığı yeni --asdeps bağımlılıkları otomatik temizler (mevcut yetimlere ve dkms'e dokunmaz)",
+        st.settings.auto_prune_new_orphans,
+        Box::new(|s, v| s.auto_prune_new_orphans = v),
+    );
+    add_policy_switch(
         "GNOME Shell Uzantılarını Tara",
         "extensions.gnome.org üzerinden kurulu uzantı güncellemelerini denetler",
         st.settings.check_gnome_extensions,

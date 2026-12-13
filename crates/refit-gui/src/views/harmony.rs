@@ -22,7 +22,7 @@ pub fn render(ctx: &ViewCtx, snap: &UpdateSnapshot, st: &UiState, q: &str) {
     ctx.update_btn.set_sensitive(false);
 
     let ctrl_grp = adw::PreferencesGroup::builder()
-        .title("Çok Katmanlı Sistem Uyumu Motoru (28 Çapraz Kural)")
+        .title("Çok Katmanlı Sistem Uyumu Motoru (29 Çapraz Kural)")
         .description("Ekran Hz (EDID ↔ GDM ↔ Oturum ↔ GTK4 ↔ KMS), İmleç piksel boyutu, İkon Inherits zinciri, GPU PCIe/Resizable BAR, Flatpak kum havuzu, kablosuz alıcı uyku kipi ve bellek/önyükleme sınırlarını doğrular.")
         .build();
     let sw_harm = plain_switch(

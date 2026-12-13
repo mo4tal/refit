@@ -135,6 +135,14 @@ pub struct RefitSettings {
     /// Minimum safe reclaimable cache size (MiB) before pre-update cleanup is recommended (128..=65536).
     #[serde(default = "default_threshold_mb")]
     pub cleanup_threshold_mb: u64,
+
+    /// Pass `--removemake` to `paru`/`yay` so temporary AUR build dependencies (`makedepends`) are removed after install.
+    #[serde(default = "default_true")]
+    pub remove_aur_makedepends: bool,
+
+    /// Automatically purge newly orphaned `--asdeps` packages created during a pacman/AUR update (never touches pre-existing orphans).
+    #[serde(default = "default_true")]
+    pub auto_prune_new_orphans: bool,
 }
 
 impl Default for RefitSettings {
@@ -162,6 +170,8 @@ impl Default for RefitSettings {
             post_update_cleanup_policy: PostCleanupPolicy::AskWhenAvailable,
             cleanup_cache_keep_versions: 2,
             cleanup_threshold_mb: 1024,
+            remove_aur_makedepends: true,
+            auto_prune_new_orphans: true,
         }
     }
 }
@@ -277,12 +287,16 @@ mod tests {
 
         let mut cfg = RefitSettings::default();
         assert!(cfg.is_provider_enabled("bun"));
+        assert!(cfg.remove_aur_makedepends);
+        assert!(cfg.auto_prune_new_orphans);
         cfg.set_provider_enabled("bun", false);
         cfg.check_active_icon_theme = false;
         cfg.include_prereleases = true;
         cfg.pre_update_cleanup_policy = CleanupPolicy::AlwaysAsk;
         cfg.post_update_cleanup_policy = PostCleanupPolicy::AutoSafeOnly;
         cfg.cleanup_cache_keep_versions = 3;
+        cfg.remove_aur_makedepends = false;
+        cfg.auto_prune_new_orphans = false;
         cfg.custom_app_sources.insert("appimage:pdfcraft".into(), "https://github.com/example/pdfcraft".into());
         cfg.save_to(&tmp).unwrap();
 
@@ -292,6 +306,8 @@ mod tests {
         assert!(loaded.check_hardware_peripherals);
         assert!(loaded.check_aur_devel);
         assert!(loaded.include_prereleases);
+        assert!(!loaded.remove_aur_makedepends);
+        assert!(!loaded.auto_prune_new_orphans);
         assert_eq!(loaded.pre_update_cleanup_policy, CleanupPolicy::AlwaysAsk);
         assert_eq!(loaded.post_update_cleanup_policy, PostCleanupPolicy::AutoSafeOnly);
         assert_eq!(loaded.cleanup_cache_keep_versions, 3);
@@ -301,5 +317,13 @@ mod tests {
         );
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn settings_deserialize_missing_anti_bloat_fields_defaults_true() {
+        let legacy_json = r#"{"check_aur_devel": true, "cleanup_cache_keep_versions": 2}"#;
+        let parsed: RefitSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.remove_aur_makedepends);
+        assert!(parsed.auto_prune_new_orphans);
     }
 }

@@ -12,7 +12,7 @@
 [![GNOME Shell](https://img.shields.io/badge/GNOME_Shell-46%E2%80%9351-4A86CF?style=for-the-badge&logo=gnome&logoColor=white)](../extension/metadata.json)
 [![GTK4 + Libadwaita](https://img.shields.io/badge/Aray%C3%BCz-GTK4_%2B_Adwaita_%2B_TUI-8b5cf6?style=for-the-badge)](#ekran-görüntüleri)
 [![Rust](https://img.shields.io/badge/Motor-Rust_2024-f97316?style=for-the-badge&logo=rust&logoColor=white)](../Cargo.toml)
-[![Ekosistem](https://img.shields.io/badge/Paket_Y%C3%B6neticisi-44_Destekli-10b981?style=for-the-badge)](../README.md#44-supported-ecosystems)
+[![Ekosistem](https://img.shields.io/badge/Paket_Y%C3%B6neticisi-30_Destekli-10b981?style=for-the-badge)](../README.md#30-supported-ecosystems)
 
 <br/>
 
@@ -26,7 +26,7 @@
 
 Linux kullanırken sistem paketleri, Flatpak, AUR, geliştirici araçları, donanım yazılımları ve özel ikon/imleç paketleri için ayrı ayrı terminal komutları takip etmek zorunda kalmamak için tasarlandı.
 
-**Refit**, **44 farklı paket yöneticisini, donanım yazılımlarını (`fwupd`), masaüstü ikon/imleç/GTK/yazı tipi paketlerini, derin uygulama keşfi ve geri alınabilir temizlik motorunu, düşük seviye donanım tanısını ve 28 kurallı Sistem Uyumu denetimini** tek bir sade, anlaşılır ve geri alınabilir merkezde toplar — **sıfır telemetri**, **sıfır arka plan ağırlığı**.
+**Refit**, **30 Arch/CachyOS, evrensel ve geliştirici paket yöneticisini, donanım yazılımlarını (`fwupd`), masaüstü ikon/imleç/GTK/yazı tipi paketlerini, şişkinlik önleyici (anti-bloat) geçici bağımlılık temizliğini, derin uygulama keşfi ve geri alınabilir disk bakımını, düşük seviye donanım tanısını ve 29 kurallı Sistem Uyumu denetimini** tek bir sade, anlaşılır ve geri alınabilir merkezde toplar — **sıfır telemetri**, **sıfır arka plan ağırlığı**.
 
 <table>
   <tr>
@@ -76,15 +76,15 @@ Ekran EDID tavanı, GPU PCIe hat hızı ve Resizable BAR, NVMe firmware revizyon
   <img src="assets/03-hardware-telemetry.png" alt="Donanım ve Sürücü Telemetrisi" width="100%">
 </p>
 
-### 4. 28 Kurallı Çok Katmanlı Sistem Uyumu Motoru
-GDM giriş ekranı ile oturum yenileme hızı eşitlemesi (`60Hz → 165Hz` ekran kararmasını önleme), imleç boyut uyumu, Flatpak `~/.icons` erişimi, çekirdek bellek/izleyici sınırları ve `/boot` bütünlüğü — tek tıkla yedekli onarım ile.
+### 4. 29 Kurallı Çok Katmanlı Sistem Uyumu Motoru
+GDM giriş ekranı ile oturum yenileme hızı eşitlemesi (`60Hz → 165Hz` ekran kararmasını önleme), imleç boyut uyumu, Flatpak `~/.icons` erişimi, çekirdek bellek/izleyici sınırları, `0700` kök erişimli `/boot` ESP Limine/BLS doğrulaması ve **bağımsız Haskell dinamik kütüphane yığını tespiti** — tek tıkla yedekli onarım ile.
 
 <p align="center">
   <img src="assets/04-system-harmony.png" alt="Sistem Uyumu Matrisi" width="100%">
 </p>
 
-### 5. Önce Kurulu Kaynaklar — Temiz 44 Ekosistem Yöneticisi
-Yalnızca bilgisayarınızda kurulu olan paket yöneticileri en üstte aç/kapat anahtarlarıyla görünür; diğer Linux dağıtımlarına ait 30+ kaynak kafa karıştırmadan altta kapalı bölümde tutulur.
+### 5. Önce Kurulu Kaynaklar — Temiz 30 Ekosistem Yöneticisi
+Yalnızca bilgisayarınızda kurulu olan paket yöneticileri en üstte aç/kapat anahtarlarıyla görünür; AUR `--removemake` ve güncelleme sonrası geçici bağımlılık temizliği politikaları doğrudan buradan yönetilir. Kurulu olmayan kaynaklar kafa karıştırmadan altta kapalı bölümde tutulur.
 
 <p align="center">
   <img src="assets/05-providers-catalog.png" alt="Kurulu Paket Yöneticileri Kataloğu" width="100%">
@@ -112,6 +112,10 @@ Sol altta aynı düzenli **Sistem Durumu** kutusu, açık `[x]` / `[=]` / `[P]` 
   Arch / CachyOS / Tumbleweed gibi yuvarlanan dağıtımlarda tek bir çekirdek veya sistem kütüphanesini yarım güncellemek (`partial upgrade`) sistemin açılmamasına yol açabilir. Refit bu paketleri güvenlik için birlikte günceller.
 - **Özel `14px` imleç paketim güncellenince bozulur mu?**
   Hayır. Refit saf Rust ile Xcursor ikili dosyalarını ayrıştırır, kaynak arşivde olmayan `14px` gibi özel boyutları animasyon gecikmeleriyle birlikte kayıpsız yeniden üretir ve eskisini `.tar.zst` olarak yedekler.
+- **AUR derlemeleri neden geçici derleyici/bağımlılık (`ghc`, `haskell-*`, `meson`, `vala`, `cmake`) bırakmıyor?**
+  Refit varsayılan olarak `paru` ve `yay` çağrılarına `--removemake` ekler (`remove_aur_makedepends`) ve her `pacman`/AUR güncellemesi öncesi-sonrası yetim farkını (`pacman -Qdttq`) karşılaştırarak güncelleme sırasında boşa çıkan geçici `--asdeps` paketlerini otomatik temizler (`auto_prune_new_orphans`); önceden kurulu araçlara (`dkms` vb.) dokunmaz.
+- **Neden her gün onlarca `haskell-*` paketi güncelleme alıyor?**
+  Arch/CachyOS `[extra]` deposundaki `pandoc-cli` gibi dinamik bağlı CLI araçları tek başına `ghc-libs` ve 200+ `haskell-*` paketini (~500 MiB) sisteme çeker ve neredeyse her gün yeniden derlenir. Refit'in saf Rust `/var/lib/pacman/local` bağımlılık grafiği analizörü, başka hiçbir uygulamanın kullanmadığı bu yığını (açık `ghc`/`stack` kurulu geliştiricilere ve sanal `%PROVIDES%` bağımlılıklarına dokunmadan) saptar ve hem *Sistem Uyumu* hem *Temizlik* ekranında tek tıkla kaldırma sunar.
 - **Güncelleme sonrası sorun çıkarsa ne yaparım?**
   *Geçmiş ve Geri Dönüş* sekmesinden her güncelleme öncesinde otomatik oluşturulan geri dönüş noktasına (Snapper / tema yedeği / sürüm kaydı) tek tıkla dönebilirsiniz.
 

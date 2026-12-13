@@ -10,7 +10,7 @@ use crate::preflight::{find_in_path, free_bytes_on, resolve_pkexec_path, run_cmd
 use crate::rawlog::RawLogRun;
 use crate::settings::RefitSettings;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -103,40 +103,354 @@ fn split_pacman_pkg_filename(fname: &str) -> Option<(&str, &str)> {
     Some((name, ver))
 }
 
-fn load_installed_pacman_versions() -> HashMap<String, (String, u64)> {
+#[derive(Debug, Clone, Default)]
+pub struct PacmanLocalPkg {
+    pub name: String,
+    pub version: String,
+    pub size_bytes: u64,
+    pub as_dep: bool,
+    pub depends: Vec<String>,
+    pub optdepends: Vec<String>,
+    pub provides: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaskellBloatReport {
+    pub anchor_packages: Vec<String>,
+    pub haskell_pkg_count: usize,
+    pub total_bytes: u64,
+}
+
+fn strip_dep_constraint(raw: &str) -> &str {
+    let before_colon = raw.split(':').next().unwrap_or(raw).trim();
+    let end = before_colon
+        .find(['<', '>', '='])
+        .unwrap_or(before_colon.len());
+    before_colon[..end].trim()
+}
+
+pub fn load_pacman_local_db_from(local_dir: &Path) -> HashMap<String, PacmanLocalPkg> {
     let mut map = HashMap::new();
-    let Ok(rd) = fs::read_dir("/var/lib/pacman/local") else {
+    let Ok(rd) = fs::read_dir(local_dir) else {
         return map;
     };
     for entry in rd.flatten() {
-        if !entry.path().is_dir() {
+        let path = entry.path();
+        if !path.is_dir() {
             continue;
         }
         let dname = entry.file_name().to_string_lossy().to_string();
         let parts: Vec<&str> = dname.rsplitn(3, '-').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let pkg = parts[2].to_string();
-        let ver = format!("{}-{}", parts[1], parts[0]);
-        let mut size_bytes = 0u64;
-        if let Ok(desc) = fs::read_to_string(entry.path().join("desc")) {
-            let mut next_is_size = false;
+        let (fallback_name, fallback_ver) = if parts.len() >= 3 {
+            (parts[2].to_string(), format!("{}-{}", parts[1], parts[0]))
+        } else {
+            (String::new(), String::new())
+        };
+
+        let mut pkg = PacmanLocalPkg {
+            name: fallback_name,
+            version: fallback_ver,
+            ..Default::default()
+        };
+
+        if let Ok(desc) = fs::read_to_string(path.join("desc")) {
+            let mut section: &str = "";
             for line in desc.lines() {
                 let t = line.trim();
-                if t == "%SIZE%" {
-                    next_is_size = true;
+                if t.is_empty() {
+                    section = "";
                     continue;
                 }
-                if next_is_size {
-                    size_bytes = t.parse::<u64>().unwrap_or(0);
-                    break;
+                if t.starts_with('%') && t.ends_with('%') {
+                    section = t;
+                    continue;
+                }
+                match section {
+                    "%NAME%" => pkg.name = t.to_string(),
+                    "%VERSION%" => pkg.version = t.to_string(),
+                    "%SIZE%" => {
+                        pkg.size_bytes = t.parse::<u64>().unwrap_or(0);
+                    }
+                    "%REASON%" => {
+                        pkg.as_dep = t == "1";
+                    }
+                    "%DEPENDS%" => {
+                        let dep = strip_dep_constraint(t);
+                        if !dep.is_empty() {
+                            pkg.depends.push(dep.to_string());
+                        }
+                    }
+                    "%OPTDEPENDS%" => {
+                        let dep = strip_dep_constraint(t);
+                        if !dep.is_empty() {
+                            pkg.optdepends.push(dep.to_string());
+                        }
+                    }
+                    "%PROVIDES%" => {
+                        let prov = strip_dep_constraint(t);
+                        if !prov.is_empty() {
+                            pkg.provides.push(prov.to_string());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        map.insert(pkg, (ver, size_bytes));
+
+        if !pkg.name.is_empty() {
+            map.insert(pkg.name.clone(), pkg);
+        }
     }
     map
+}
+
+fn load_installed_pacman_versions() -> HashMap<String, (String, u64)> {
+    load_pacman_local_db_from(Path::new("/var/lib/pacman/local"))
+        .into_iter()
+        .map(|(k, v)| (k, (v.version, v.size_bytes)))
+        .collect()
+}
+
+pub fn is_valid_pacman_pkg_name(p: &str) -> bool {
+    !p.is_empty()
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
+}
+
+/// Identifies build-only (`makedepends` / `checkdepends`) and Haskell shared-library packages
+/// that are safe to remove when reported as true orphans (`pacman -Qdttq`, installed `--asdeps`
+/// with zero required or optional dependents). Never matches `dkms`, kernels, drivers, or core compilers.
+pub fn is_ephemeral_build_or_haskell_dep(pkg: &str) -> bool {
+    if pkg.starts_with("haskell-") || pkg.starts_with("hslua-") {
+        return true;
+    }
+    matches!(
+        pkg,
+        "ghc"
+            | "ghc-libs"
+            | "ghc-static"
+            | "cabal-install"
+            | "alex"
+            | "happy"
+            | "meson"
+            | "vala"
+            | "gobject-introspection"
+            | "glib2-devel"
+            | "cmake"
+            | "ninja"
+            | "autoconf-archive"
+            | "intltool"
+            | "itstool"
+            | "gtk-doc"
+            | "gi-docgen"
+            | "yelp-tools"
+            | "docbook-utils"
+            | "asciidoc"
+            | "xmlto"
+            | "gperf"
+            | "nasm"
+            | "yasm"
+            | "rust-bindgen"
+            | "cbindgen"
+            | "cython"
+            | "cython0"
+            | "chrpath"
+            | "patchelf"
+            | "help2man"
+            | "scdoc"
+            | "ronn-ng"
+            | "pandoc-cli"
+            | "python-build"
+            | "python-installer"
+            | "python-wheel"
+            | "python-setuptools-scm"
+            | "python-hatchling"
+            | "python-flit-core"
+            | "python-poetry-core"
+            | "python-meson-python"
+            | "python-scikit-build"
+            | "python-scikit-build-core"
+            | "python-maturin"
+    )
+}
+
+fn is_haskell_cluster_lib(name: &str) -> bool {
+    name.starts_with("haskell-")
+        || name.starts_with("hslua-")
+        || matches!(name, "ghc-libs" | "ghc" | "ghc-static")
+}
+
+const HASKELL_DEV_TOOLCHAINS: &[&str] = &[
+    "ghc",
+    "ghc-static",
+    "cabal-install",
+    "stack",
+    "haskell-language-server",
+];
+
+const STANDALONE_HASKELL_CLI_ANCHORS: &[&str] = &["pandoc-cli", "pandoc", "shellcheck", "hadolint"];
+
+/// Pure-Rust dependency-graph analyzer detecting isolated Arch dynamic-Haskell library chains
+/// (e.g. `pandoc-cli` pulling `ghc-libs` + 200+ `haskell-*` packages that churn daily) with
+/// zero external required/optional dependents and no explicitly installed Haskell dev toolchain.
+pub fn analyze_haskell_bloat() -> Option<HaskellBloatReport> {
+    analyze_haskell_bloat_from(Path::new("/var/lib/pacman/local"))
+}
+
+pub fn analyze_haskell_bloat_from(local_dir: &Path) -> Option<HaskellBloatReport> {
+    let db = load_pacman_local_db_from(local_dir);
+    if db.is_empty() {
+        return None;
+    }
+
+    // Respect real Haskell developers: never flag if a Haskell compiler/toolchain is explicitly installed.
+    for dev_pkg in HASKELL_DEV_TOOLCHAINS {
+        if let Some(pkg) = db.get(*dev_pkg)
+            && !pkg.as_dep
+        {
+            return None;
+        }
+    }
+
+    let h_libs: HashSet<String> = db
+        .keys()
+        .filter(|name| is_haskell_cluster_lib(name))
+        .cloned()
+        .collect();
+    if h_libs.len() < 15 {
+        return None;
+    }
+
+    // Map every real package name and every virtual `%PROVIDES%` token to its owning package(s).
+    let mut provide_to_pkgs: HashMap<String, Vec<String>> = HashMap::new();
+    for pkg in db.values() {
+        provide_to_pkgs
+            .entry(pkg.name.clone())
+            .or_default()
+            .push(pkg.name.clone());
+        for prov in &pkg.provides {
+            let entry = provide_to_pkgs.entry(prov.clone()).or_default();
+            if !entry.contains(&pkg.name) {
+                entry.push(pkg.name.clone());
+            }
+        }
+    }
+
+    // Build reverse dependency maps across both `%DEPENDS%` and `%OPTDEPENDS%`.
+    let mut required_by: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut optional_for: HashMap<String, HashSet<String>> = HashMap::new();
+    for pkg in db.values() {
+        for dep in &pkg.depends {
+            if let Some(providers) = provide_to_pkgs.get(dep) {
+                for provider in providers {
+                    if provider != &pkg.name {
+                        required_by
+                            .entry(provider.clone())
+                            .or_default()
+                            .insert(pkg.name.clone());
+                    }
+                }
+            }
+        }
+        for opt in &pkg.optdepends {
+            if let Some(providers) = provide_to_pkgs.get(opt) {
+                for provider in providers {
+                    if provider != &pkg.name {
+                        optional_for
+                            .entry(provider.clone())
+                            .or_default()
+                            .insert(pkg.name.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // Transitively collect every package outside `h_libs` that depends (`%DEPENDS%`) on `h_libs`.
+    let mut visited: HashSet<String> = h_libs.clone();
+    let mut queue: VecDeque<String> = h_libs.iter().cloned().collect();
+    let mut external_dependents: HashSet<String> = HashSet::new();
+    while let Some(cur) = queue.pop_front() {
+        if let Some(reqs) = required_by.get(&cur) {
+            for r in reqs {
+                if visited.insert(r.clone()) {
+                    if !h_libs.contains(r) {
+                        external_dependents.insert(r.clone());
+                    }
+                    queue.push_back(r.clone());
+                }
+            }
+        }
+    }
+
+    // Only treat as removable bloat if every non-Haskell dependent is a known standalone CLI leaf.
+    if !external_dependents
+        .iter()
+        .all(|p| STANDALONE_HASKELL_CLI_ANCHORS.contains(&p.as_str()))
+    {
+        return None;
+    }
+
+    let mut cluster: HashSet<String> = h_libs;
+    cluster.extend(external_dependents);
+
+    // Ensure ZERO packages outside `cluster` depend on or optionally depend on anything in `cluster`.
+    for c in &cluster {
+        if let Some(reqs) = required_by.get(c)
+            && reqs.iter().any(|r| !cluster.contains(r))
+        {
+            return None;
+        }
+        if let Some(opts) = optional_for.get(c)
+            && opts.iter().any(|o| !cluster.contains(o))
+        {
+            return None;
+        }
+    }
+
+    // Anchor packages are top-level cluster roots (nothing inside `cluster` requires them).
+    let mut anchor_packages: Vec<String> = cluster
+        .iter()
+        .filter(|c| {
+            required_by
+                .get(*c)
+                .is_none_or(|reqs| !reqs.iter().any(|r| cluster.contains(r)))
+        })
+        .cloned()
+        .collect();
+    anchor_packages.sort();
+    if anchor_packages.is_empty() {
+        return None;
+    }
+
+    let total_bytes: u64 = cluster
+        .iter()
+        .filter_map(|p| db.get(p))
+        .map(|p| p.size_bytes)
+        .sum();
+
+    Some(HaskellBloatReport {
+        anchor_packages,
+        haskell_pkg_count: cluster.len(),
+        total_bytes,
+    })
+}
+
+fn query_pacman_true_orphans_list() -> Vec<String> {
+    let Some(pac) = find_in_path("pacman") else {
+        return Vec::new();
+    };
+    let Ok(out) = run_cmd_timeout(&pac, &["-Qdttq"], None, Duration::from_secs(4)) else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Pure-Rust rollback-safe collector for `/var/cache/pacman/pkg`:
@@ -583,35 +897,85 @@ pub fn scan_cleanup_candidates(settings: &RefitSettings) -> CleanupReport {
         }
     }
 
-    // 7. Caution Tier: Pacman Orphans (`pacman -Qdttq`, preserving optdepends!) with real `%SIZE%`
-    if let Some(pac) = find_in_path("pacman")
-        && let Ok(out) = run_cmd_timeout(&pac, &["-Qdttq"], None, Duration::from_secs(4))
-            && out.status.success() {
-                let orphans: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter_map(|l| l.split_whitespace().next())
-                    .map(str::to_string)
-                    .collect();
-                if !orphans.is_empty() {
-                    let installed_sizes = load_installed_pacman_versions();
-                    let real_bytes: u64 = orphans
-                        .iter()
-                        .map(|pkg| installed_sizes.get(pkg).map(|(_, sz)| *sz).unwrap_or(0))
-                        .sum();
-                    categories.push(CleanupCategory {
-                        id: "pacman_orphans".into(),
-                        title: format!("Yetim Paketler ({} paket)", orphans.len()),
-                        description: "Hiçbir paketin (isteğe bağlı dahil) bağımlı olmadığı paketler. dkms veya geliştirme araçları gibi işinize yarayanlar olabilir.".into(),
-                        tier: CleanupTier::Caution,
-                        reclaimable_bytes: real_bytes,
-                        item_count: orphans.len(),
-                        details: orphans,
-                        needs_root: true,
-                        default_selected: false,
-                        safety_note: "Varsayılan kapalıdır: yalnızca gerçekten istemediğiniz paketleri işaretleyin.".into(),
-                    });
-                }
-            }
+    // 7. Split Pacman True Orphans (`pacman -Qdttq`, preserving optdepends!) into:
+    //    - Safe Tier: ephemeral build-only / Haskell makedepends (`pacman_build_orphans`)
+    //    - Caution Tier: general orphans (`pacman_orphans`, e.g. `dkms`, libraries, tools)
+    let true_orphans = query_pacman_true_orphans_list();
+    if !true_orphans.is_empty() {
+        let installed_sizes = load_installed_pacman_versions();
+        let (build_orphans, general_orphans): (Vec<String>, Vec<String>) = true_orphans
+            .into_iter()
+            .partition(|pkg| is_ephemeral_build_or_haskell_dep(pkg));
+
+        if !build_orphans.is_empty() {
+            let real_bytes: u64 = build_orphans
+                .iter()
+                .map(|pkg| installed_sizes.get(pkg).map(|(_, sz)| *sz).unwrap_or(0))
+                .sum();
+            categories.push(CleanupCategory {
+                id: "pacman_build_orphans".into(),
+                title: format!(
+                    "Kalıntı Derleme ve Haskell Yapı Bağımlılıkları ({} paket)",
+                    build_orphans.len()
+                ),
+                description: "Güncelleme veya AUR derlemesi sırasında geçici kurulmuş (--asdeps) ve artık hiçbir paketin kullanmadığı yapı paketleri.".into(),
+                tier: CleanupTier::Safe,
+                reclaimable_bytes: real_bytes,
+                item_count: build_orphans.len(),
+                details: build_orphans,
+                needs_root: true,
+                default_selected: true,
+                safety_note: "Yalnızca bağımlılık olarak inmiş boştaki derleme araçlarıdır; doğrudan kurduğunuz paketlere ve dkms'e dokunulmaz.".into(),
+            });
+        }
+
+        if !general_orphans.is_empty() {
+            let real_bytes: u64 = general_orphans
+                .iter()
+                .map(|pkg| installed_sizes.get(pkg).map(|(_, sz)| *sz).unwrap_or(0))
+                .sum();
+            categories.push(CleanupCategory {
+                id: "pacman_orphans".into(),
+                title: format!("Yetim Paketler ({} paket)", general_orphans.len()),
+                description: "Hiçbir paketin (isteğe bağlı dahil) bağımlı olmadığı paketler. dkms veya geliştirme araçları gibi işinize yarayanlar olabilir.".into(),
+                tier: CleanupTier::Caution,
+                reclaimable_bytes: real_bytes,
+                item_count: general_orphans.len(),
+                details: general_orphans,
+                needs_root: true,
+                default_selected: false,
+                safety_note: "Varsayılan kapalıdır: yalnızca gerçekten istemediğiniz paketleri işaretleyin.".into(),
+            });
+        }
+    }
+
+    // 7b. Caution Tier: Standalone Haskell Dynamic-Library Bloat Chain (`pandoc-cli` -> 200+ `haskell-*`)
+    if let Some(hb) = analyze_haskell_bloat() {
+        let anchors_joined = hb.anchor_packages.join(", ");
+        let extra_libs = hb.haskell_pkg_count.saturating_sub(hb.anchor_packages.len());
+        let mut details = hb.anchor_packages.clone();
+        if extra_libs > 0 {
+            details.push(format!("+ {extra_libs} bağlı haskell-*/ghc-libs paketi"));
+        }
+        categories.push(CleanupCategory {
+            id: "haskell_bloat".into(),
+            title: format!(
+                "Haskell Dinamik Kütüphane Yığını ({} paket · {})",
+                hb.haskell_pkg_count, anchors_joined
+            ),
+            description: format!(
+                "{anchors_joined} tek başına {} adet sürekli güncellenen haskell-*/ghc-libs paketini tutuyor; sistemdeki hiçbir uygulama buna bağımlı değil.",
+                hb.haskell_pkg_count
+            ),
+            tier: CleanupTier::Caution,
+            reclaimable_bytes: hb.total_bytes,
+            item_count: hb.haskell_pkg_count,
+            details,
+            needs_root: true,
+            default_selected: false,
+            safety_note: "Seçilirse tüm Haskell kütüphane zinciri tek seferde kaldırılır. İleride pandoc gerekirse 0 Haskell bağımlılıklı statik `pandoc-bin` kullanabilirsiniz.".into(),
+        });
+    }
 
     // 8. Caution Tier: User Trash & Developer Package Caches
     let trash_dir = crate::paths::xdg_data_dir().join("Trash/files");
@@ -970,6 +1334,9 @@ where
 
     // 2. Root cleanups bundled into ONE atomic pkexec script with independent per-category exit markers
     let mut root_blocks: Vec<(String, String)> = Vec::new();
+    let pre_installed_sizes = load_installed_pacman_versions();
+    let mut build_orphans_reclaimed_est = 0u64;
+    let mut haskell_bloat_reclaimed_est = 0u64;
 
     if is_sel("pacman_cache") {
         if let Some(pc) = find_in_path("paccache") {
@@ -999,11 +1366,43 @@ where
             "/usr/bin/find /var/lib/systemd/coredump -mindepth 1 -mtime +3 -delete".into(),
         ));
     }
+    if is_sel("pacman_build_orphans") {
+        let valid_build_orphans: Vec<String> = query_pacman_true_orphans_list()
+            .into_iter()
+            .filter(|p| is_ephemeral_build_or_haskell_dep(p) && is_valid_pacman_pkg_name(p))
+            .collect();
+        if !valid_build_orphans.is_empty() {
+            build_orphans_reclaimed_est = valid_build_orphans
+                .iter()
+                .map(|pkg| pre_installed_sizes.get(pkg).map(|(_, sz)| *sz).unwrap_or(0))
+                .sum();
+            root_blocks.push((
+                "pacman_build_orphans".into(),
+                format!("/usr/bin/pacman -Rns --noconfirm {}", valid_build_orphans.join(" ")),
+            ));
+        }
+    }
+    if is_sel("haskell_bloat")
+        && let Some(hb) = analyze_haskell_bloat()
+    {
+        let valid_anchors: Vec<String> = hb
+            .anchor_packages
+            .into_iter()
+            .filter(|p| is_valid_pacman_pkg_name(p))
+            .collect();
+        if !valid_anchors.is_empty() {
+            haskell_bloat_reclaimed_est = hb.total_bytes;
+            root_blocks.push((
+                "haskell_bloat".into(),
+                format!("/usr/bin/pacman -Rns --noconfirm {}", valid_anchors.join(" ")),
+            ));
+        }
+    }
     if is_sel("pacman_orphans") && !selected_orphans.is_empty() {
         let valid_orphans: Vec<&str> = selected_orphans
             .iter()
             .map(String::as_str)
-            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+')))
+            .filter(|p| is_valid_pacman_pkg_name(p))
             .collect();
         if !valid_orphans.is_empty() {
             root_blocks.push((
@@ -1047,7 +1446,6 @@ where
 
         match res {
             Ok((st, out_txt)) => {
-                let installed_sizes = load_installed_pacman_versions();
                 for (c, _) in root_blocks {
                     let marker_ok = format!("__REFIT_CLEANUP_RC:{c}:0__");
                     let ok = out_txt.contains(&marker_ok) || (st.success() && !out_txt.contains(&format!("__REFIT_CLEANUP_RC:{c}:")));
@@ -1055,9 +1453,13 @@ where
                         if c == "pacman_orphans" {
                             let orphan_reclaimed: u64 = selected_orphans
                                 .iter()
-                                .map(|pkg| installed_sizes.get(pkg).map(|(_, sz)| *sz).unwrap_or(0))
+                                .map(|pkg| pre_installed_sizes.get(pkg).map(|(_, sz)| *sz).unwrap_or(0))
                                 .sum();
                             reclaimed = reclaimed.saturating_add(orphan_reclaimed);
+                        } else if c == "pacman_build_orphans" {
+                            reclaimed = reclaimed.saturating_add(build_orphans_reclaimed_est);
+                        } else if c == "haskell_bloat" {
+                            reclaimed = reclaimed.saturating_add(haskell_bloat_reclaimed_est);
                         } else if let Some(cat) = report.categories.iter().find(|x| x.id == c) {
                             reclaimed = reclaimed.saturating_add(cat.reclaimable_bytes);
                         }
@@ -1141,5 +1543,150 @@ mod tests {
             Path::new("/etc/passwd"),
             Some(&home)
         ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_synthetic_pkg(
+        local_dir: &Path,
+        name: &str,
+        ver: &str,
+        size: u64,
+        as_dep: bool,
+        depends: &[&str],
+        optdepends: &[&str],
+        provides: &[&str],
+    ) {
+        let dir = local_dir.join(format!("{name}-{ver}"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut desc = format!("%NAME%\n{name}\n\n%VERSION%\n{ver}\n\n%SIZE%\n{size}\n\n");
+        if as_dep {
+            desc.push_str("%REASON%\n1\n\n");
+        }
+        if !depends.is_empty() {
+            desc.push_str("%DEPENDS%\n");
+            for d in depends {
+                desc.push_str(d);
+                desc.push('\n');
+            }
+            desc.push('\n');
+        }
+        if !optdepends.is_empty() {
+            desc.push_str("%OPTDEPENDS%\n");
+            for o in optdepends {
+                desc.push_str(o);
+                desc.push('\n');
+            }
+            desc.push('\n');
+        }
+        if !provides.is_empty() {
+            desc.push_str("%PROVIDES%\n");
+            for p in provides {
+                desc.push_str(p);
+                desc.push('\n');
+            }
+            desc.push('\n');
+        }
+        fs::write(dir.join("desc"), desc).unwrap();
+    }
+
+    fn build_synthetic_pandoc_haskell_db(root: &Path) -> u64 {
+        let _ = fs::remove_dir_all(root);
+        fs::create_dir_all(root).unwrap();
+        let mut total = 0u64;
+        write_synthetic_pkg(root, "ghc-libs", "9.6.7-3", 100_000, true, &[], &[], &[]);
+        total += 100_000;
+        let mut pandoc_deps = vec!["ghc-libs>=9.6".to_string()];
+        for i in 1..=18 {
+            let lib = format!("haskell-lib{i}");
+            write_synthetic_pkg(root, &lib, "1.0-1", 10_000, true, &["ghc-libs"], &[], &[]);
+            total += 10_000;
+            pandoc_deps.push(lib);
+        }
+        let dep_refs: Vec<&str> = pandoc_deps.iter().map(String::as_str).collect();
+        write_synthetic_pkg(
+            root,
+            "pandoc-cli",
+            "3.11-104",
+            20_000,
+            false,
+            &dep_refs,
+            &[],
+            &["pandoc=3.11"],
+        );
+        total += 20_000;
+        total
+    }
+
+    #[test]
+    fn detects_isolated_pandoc_haskell_bloat_chain() {
+        let tmp = std::env::temp_dir().join(format!("refit-haskell-bloat-1-{}", std::process::id()));
+        let expected_bytes = build_synthetic_pandoc_haskell_db(&tmp);
+        let rep = analyze_haskell_bloat_from(&tmp).expect("expected Haskell bloat report");
+        assert_eq!(rep.anchor_packages, vec!["pandoc-cli".to_string()]);
+        assert_eq!(rep.haskell_pkg_count, 20);
+        assert_eq!(rep.total_bytes, expected_bytes);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn skips_haskell_bloat_when_external_pkg_optdepends_on_virtual_provide() {
+        let tmp = std::env::temp_dir().join(format!("refit-haskell-bloat-2-{}", std::process::id()));
+        let _ = build_synthetic_pandoc_haskell_db(&tmp);
+        write_synthetic_pkg(
+            &tmp,
+            "doc-builder",
+            "1.2-1",
+            5_000,
+            false,
+            &[],
+            &["pandoc: export markdown to pdf"],
+            &[],
+        );
+        assert!(analyze_haskell_bloat_from(&tmp).is_none());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn skips_haskell_bloat_when_user_explicitly_installed_ghc() {
+        let tmp = std::env::temp_dir().join(format!("refit-haskell-bloat-3-{}", std::process::id()));
+        let _ = build_synthetic_pandoc_haskell_db(&tmp);
+        write_synthetic_pkg(&tmp, "ghc", "9.6.7-3", 500_000, false, &["ghc-libs"], &[], &[]);
+        assert!(analyze_haskell_bloat_from(&tmp).is_none());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn classifies_ephemeral_build_and_haskell_deps_safely() {
+        for build_pkg in [
+            "haskell-warp",
+            "hslua-cli",
+            "ghc-libs",
+            "meson",
+            "vala",
+            "gobject-introspection",
+            "glib2-devel",
+            "python-build",
+            "cmake",
+        ] {
+            assert!(
+                is_ephemeral_build_or_haskell_dep(build_pkg),
+                "expected {build_pkg} to be classified as ephemeral build/haskell dep"
+            );
+        }
+        for keep_pkg in [
+            "dkms",
+            "linux-cachyos",
+            "nvidia-open-dkms",
+            "rust",
+            "gcc",
+            "zip",
+            "imagemagick",
+            "libfido2",
+        ] {
+            assert!(
+                !is_ephemeral_build_or_haskell_dep(keep_pkg),
+                "expected {keep_pkg} NOT to be classified as ephemeral build dep"
+            );
+        }
     }
 }
