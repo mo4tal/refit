@@ -3,10 +3,9 @@
 // Supports every Linux installation layout out-of-the-box:
 //   - System directory installs (`/opt/antigravity`, `/opt/Antigravity`, `/usr/lib/antigravity`, `/usr/share/antigravity`)
 //   - User-local directory installs (`~/.local/opt/antigravity`, `~/.local/share/antigravity`)
-//   - Debian/Ubuntu `dpkg`-managed `.deb` installs
 //   - Portable AppImage installs (`~/Applications/Antigravity*.AppImage`, `~/.local/bin/Antigravity*.AppImage`)
 //   - Both `x86_64` (`latest-x64-linux.yml`) and `aarch64` (`latest-arm64-linux.yml`)
-//   - SHA-512 manifest verification + atomic swap with automatic rollback + Polkit (`pkexec`) escalation
+//   - SHA-512 manifest verification (`.deb` and AppImage `--appimage-extract`) + atomic swap with automatic rollback + Polkit (`pkexec`) escalation
 
 use crate::preflight::{find_in_path, find_user_tool, resolve_pkexec_path, run_cmd_timeout};
 use std::fs;
@@ -642,6 +641,71 @@ fn extract_deb_payload(deb_path: &Path, work_dir: &Path) -> io::Result<PathBuf> 
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Çıkarılan .deb içinde Antigravity bulunamadı"))
 }
 
+fn normalize_appimage_extract_root(squash_root: &Path) -> io::Result<PathBuf> {
+    if !squash_root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Çıkarılan AppImage içinde squashfs-root bulunamadı",
+        ));
+    }
+
+    // Electron AppImage bundles the main binary as `antigravity-app`; normalize to `antigravity`
+    // so standard directory installs (`/opt/antigravity/antigravity`) and launchers keep working.
+    let canonical_bin = squash_root.join("antigravity");
+    let appimage_bin = squash_root.join("antigravity-app");
+    if !canonical_bin.is_file() && appimage_bin.is_file() {
+        fs::rename(&appimage_bin, &canonical_bin)?;
+    }
+
+    // Remove AppImage-only wrapper artifacts so the installed directory stays clean.
+    for extra in [
+        "AppRun",
+        ".DirIcon",
+        "antigravity-app.desktop",
+        "antigravity-app.png",
+    ] {
+        let p = squash_root.join(extra);
+        if p.symlink_metadata().is_ok() {
+            let _ = fs::remove_file(&p);
+        }
+    }
+    let usr_dir = squash_root.join("usr");
+    if usr_dir.is_dir() {
+        let _ = fs::remove_dir_all(&usr_dir);
+    }
+
+    find_extracted_app_root(squash_root, 0).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "Çıkarılan AppImage içinde Antigravity bulunamadı",
+        )
+    })
+}
+
+fn extract_appimage_payload(appimage_path: &Path, work_dir: &Path) -> io::Result<PathBuf> {
+    fs::set_permissions(appimage_path, fs::Permissions::from_mode(0o755))?;
+    let extract_dir = work_dir.join("appimage-extract");
+    fs::create_dir_all(&extract_dir)?;
+
+    let out = run_cmd_timeout(
+        appimage_path,
+        &["--appimage-extract"],
+        Some(&extract_dir),
+        Duration::from_secs(120),
+    )?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.trim();
+        return Err(io::Error::other(if detail.is_empty() {
+            format!("Antigravity.AppImage açılamadı (çıkış: {:?})", out.status.code())
+        } else {
+            format!("Antigravity.AppImage açılamadı: {detail}")
+        }));
+    }
+
+    normalize_appimage_extract_root(&extract_dir.join("squashfs-root"))
+}
+
 fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -704,7 +768,8 @@ trap cleanup EXIT
 rm -rf "${{NEW}}" "${{OLD}}"
 cp -a "${{SRC}}" "${{NEW}}"
 chown -R root:root "${{NEW}}"
-chmod 0755 "${{NEW}}/antigravity"
+chmod -R a+rX "${{NEW}}"
+chmod 0755 "${{NEW}}" "${{NEW}}/antigravity"
 [[ -f "${{NEW}}/resources/bin/language_server" ]] && chmod 0755 "${{NEW}}/resources/bin/language_server"
 [[ -f "${{NEW}}/chrome-sandbox" ]] && chmod 4755 "${{NEW}}/chrome-sandbox"
 if [[ -e "${{DST}}" ]]; then
@@ -821,7 +886,7 @@ where
                     )));
                 }
 
-                // Prefer SHA-512 verified .deb extraction (`ar` + `tar`)
+                // Prefer SHA-512 verified .deb extraction (`ar` + `tar`), then SHA-512 verified AppImage extraction
                 let payload = if let (Some(deb_url), Some(_)) = (&manifest.deb_url, find_in_path("ar")) {
                     let deb_path = work_dir.join("Antigravity.deb");
                     on_log(&format!(
@@ -839,10 +904,27 @@ where
                     }
                     on_log("[antigravity] Paket içeriği çıkarılıyor…\n");
                     extract_deb_payload(&deb_path, &work_dir)?
+                } else if let (Some(appimage_url), Some(appimage_sha)) =
+                    (&manifest.appimage_url, &manifest.appimage_sha512)
+                {
+                    let appimage_path = work_dir.join("Antigravity.AppImage");
+                    on_log(&format!(
+                        "[antigravity] Resmi AppImage indiriliyor (SHA-512 doğrulamalı): {appimage_url}\n"
+                    ));
+                    download_https_file(&curl, appimage_url, &appimage_path)?;
+                    on_log("[antigravity] SHA-512 bütünlük doğrulaması yapılıyor…\n");
+                    if !verify_file_sha512_base64(&appimage_path, appimage_sha)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Antigravity.AppImage SHA-512 doğrulaması başarısız!",
+                        ));
+                    }
+                    on_log("[antigravity] AppImage içeriği çıkarılıyor…\n");
+                    extract_appimage_payload(&appimage_path, &work_dir)?
                 } else {
                     return Err(io::Error::new(
                         io::ErrorKind::NotFound,
-                        "SHA-512 doğrulamalı kurulum için manifest .deb bağlantısı veya `ar` aracı bulunamadı",
+                        "SHA-512 doğrulamalı kurulum için manifestte geçerli .deb veya AppImage bağlantısı bulunamadı",
                     ));
                 };
 
@@ -963,6 +1045,55 @@ files:
             .filter(|e| e.file_name().to_string_lossy().contains(".old.") || e.file_name().to_string_lossy().contains(".new."))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_appimage_only_manifest() {
+        let yaml = "\
+version: 2.42.0
+files:
+  - url: https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-x64/Antigravity.AppImage
+    sha512: dGVzdA==
+    size: 244057424
+path: Antigravity.AppImage
+sha512: dGVzdA==
+";
+        let m = parse_manifest(yaml).unwrap();
+        assert_eq!(m.version, "2.42.0");
+        assert!(m.deb_url.is_none());
+        assert_eq!(
+            m.appimage_url.as_deref(),
+            Some("https://storage.googleapis.com/antigravity-public/antigravity-hub/2.42.0-6194469217894400/linux-x64/Antigravity.AppImage")
+        );
+        assert_eq!(m.appimage_sha512.as_deref(), Some("dGVzdA=="));
+        assert_eq!(m.appimage_size, 244_057_424);
+    }
+
+    #[test]
+    fn normalizes_appimage_extract_root_binary_and_cleans_wrapper_files() {
+        let base = std::env::temp_dir().join(format!("refit-ag-appimage-norm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let squash = base.join("squashfs-root");
+        fs::create_dir_all(squash.join("resources")).unwrap();
+        fs::create_dir_all(squash.join("usr/share/icons")).unwrap();
+        fs::write(squash.join("antigravity-app"), b"bin").unwrap();
+        fs::write(squash.join("resources/app.asar"), b"asar").unwrap();
+        fs::write(squash.join("AppRun"), b"run").unwrap();
+        fs::write(squash.join("antigravity-app.desktop"), b"[Desktop Entry]").unwrap();
+        let _ = std::os::unix::fs::symlink("usr/share/icons/app.png", squash.join(".DirIcon"));
+        let _ = std::os::unix::fs::symlink("usr/share/icons/app.png", squash.join("antigravity-app.png"));
+
+        let root = normalize_appimage_extract_root(&squash).unwrap();
+        assert_eq!(root, squash);
+        assert!(squash.join("antigravity").is_file());
+        assert!(!squash.join("antigravity-app").exists());
+        assert!(!squash.join("AppRun").exists());
+        assert!(!squash.join("antigravity-app.desktop").exists());
+        assert!(squash.join(".DirIcon").symlink_metadata().is_err());
+        assert!(squash.join("antigravity-app.png").symlink_metadata().is_err());
+        assert!(!squash.join("usr").exists());
+
         let _ = fs::remove_dir_all(&base);
     }
 }
